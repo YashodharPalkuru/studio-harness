@@ -47,6 +47,7 @@ test('step prompts: Facts/Story/Shots follow the platform skill; the studio (own
   assert.match(stepPrompt('story', 'x', 'owner'), /Do NOT write story\.md/);
   assert.match(stepPrompt('story', 'x', 'agent'), /Write story\.md with the best one/);
   assert.match(stepPrompt('shots', 'x', 'owner'), /shots-drafts\.json/);
+  assert.match(stepPrompt('shots', 'x', 'owner'), /made as a scene needs a "scene"/);
   assert.doesNotMatch(stepPrompt('shots', 'x', 'owner'), /run video_check/, 'owner mode never checks (and so never writes) shots.json');
   assert.throws(() => stepPrompt('topic-to-shots', 'x', 'owner'), /makes every pick itself/);
 });
