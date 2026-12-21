@@ -108,6 +108,19 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
   };
 };
 
+/**
+ * API keys an engine would bill instead of the owner's signed-in plan (Claude Code prefers ANTHROPIC_API_KEY over the
+ * claude.ai login in -p mode; Codex and Gemini read theirs the same way). Removed from every engine run, as the studio
+ * does, unless HARNESS_ALLOW_API_KEYS=1 says paying by key is intended.
+ */
+export const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'];
+export const engineEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  if (env.HARNESS_ALLOW_API_KEYS === '1') return {...env};
+  const out = {...env};
+  for (const k of API_KEY_VARS) delete out[k];
+  return out;
+};
+
 export const runStep = async (o: StepOptions): Promise<StepRun> => {
   const run = newRunId(), dir = join(o.runsDir ?? join(o.channel, '.harness', 'runs'), run);
   mkdirSync(dir, {recursive: true});
@@ -122,7 +135,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   trace.write({t: 'run-start', engine: o.engine, step: o.step, slug: o.slug});
   const t0 = Date.now();
   const [bin, ...pre] = o.binOverride ?? [call.bin];
-  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...o.env, ...call.env, VP_AGENT_RUN: '1'}});
+  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...engineEnv(process.env), ...o.env, ...call.env, VP_AGENT_RUN: '1'}});
   const parser = new UsageParser(o.engine);
   child.stdout.on('data', (b: Buffer) => { const s = b.toString(); o.onOut?.(s); parser.write(s); });
   let timedOut = false, kill: NodeJS.Timeout | undefined;

@@ -134,3 +134,16 @@ test('summarize: a run recorded before usage existed is unmeasured, not zero', (
   const s = summarize([{t: 'run-start', engine: 'claude', step: 'smoke', slug: 'd'}, {t: 'run-end', ok: true, ms: 10}] as never);
   assert.equal(s.unmeasured, 1);
 });
+
+test('runStep: engines never see API keys (they would bill a key instead of the signed-in plan)', async () => {
+  const dir = chan(), {writeFileSync} = await import('node:fs');
+  const probe = join(dir, 'keys.mjs');
+  writeFileSync(probe, `console.log(JSON.stringify({type: 'result', is_error: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY), result: 'x', total_cost_usd: 0, usage: {}}));`);
+  const prev = {...process.env};
+  Object.assign(process.env, {ANTHROPIC_API_KEY: 'k1', OPENAI_API_KEY: 'k2', GEMINI_API_KEY: 'k3'});
+  try {
+    assert.equal((await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]})).ok, true);
+    process.env.HARNESS_ALLOW_API_KEYS = '1';
+    assert.equal((await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]})).ok, false, 'kept when the owner allows keys');
+  } finally { for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'HARNESS_ALLOW_API_KEYS']) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+});
