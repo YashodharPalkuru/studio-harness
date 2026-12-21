@@ -50,7 +50,7 @@ jobs:
     # The cloud worker image builds on video-platform's own worker image at the pinned ref (docs/cloud.md).
     runs-on: ubuntu-latest
     env:
-      VP_REF: a1c730d
+      VP_REF: a1c730dedf95d99a8d096fc0657a7585983c243f
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -59,8 +59,8 @@ jobs:
           ref: ${{ env.VP_REF }}
           path: vp
           sparse-checkout: worker
-      - run: docker build -t vp-worker:$VP_REF vp/worker
-      - run: docker build -f docker/Dockerfile --build-arg BASE=vp-worker:$VP_REF -t harness-worker .
+      - run: docker build -t vp-worker:pinned vp/worker
+      - run: docker build -f docker/Dockerfile --build-arg BASE=vp-worker:pinned -t harness-worker .
       - name: The image starts, has its tools, and refuses to run without settings
         run: |
           docker run --rm --entrypoint node harness-worker /harness/cli/harness.mjs help | grep -q 'jobs work'
