@@ -135,15 +135,19 @@ test('summarize: a run recorded before usage existed is unmeasured, not zero', (
   assert.equal(s.unmeasured, 1);
 });
 
-test('runStep: engines never see API keys (they would bill a key instead of the signed-in plan)', async () => {
+test('runStep: engines never see API keys or cloud billing switches unless that company is opted in', async () => {
   const dir = chan(), {writeFileSync} = await import('node:fs');
   const probe = join(dir, 'keys.mjs');
-  writeFileSync(probe, `console.log(JSON.stringify({type: 'result', is_error: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY), result: 'x', total_cost_usd: 0, usage: {}}));`);
+  writeFileSync(probe, `console.log(JSON.stringify({type: 'result', is_error: !!(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK || process.env.OPENAI_API_KEY), result: 'x', total_cost_usd: 0, usage: {}}));`);
   const prev = {...process.env};
-  Object.assign(process.env, {ANTHROPIC_API_KEY: 'k1', OPENAI_API_KEY: 'k2', GEMINI_API_KEY: 'k3'});
+  Object.assign(process.env, {ANTHROPIC_API_KEY: 'k1', CLAUDE_CODE_USE_BEDROCK: '1', OPENAI_API_KEY: 'k2'});
+  const go = (env?: Record<string, string>) => runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, env, binOverride: [process.execPath, probe]});
   try {
-    assert.equal((await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]})).ok, true);
-    process.env.HARNESS_ALLOW_API_KEYS = '1';
-    assert.equal((await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]})).ok, false, 'kept when the owner allows keys');
-  } finally { for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'HARNESS_ALLOW_API_KEYS']) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+    assert.equal((await go()).ok, true, 'all stripped');
+    assert.equal((await go({ANTHROPIC_API_KEY: 'from-a-suite'})).ok, true, 'a key passed in by a caller is stripped too');
+    process.env.STUDIO_CLAUDE_API_KEY = '1';
+    assert.equal((await go()).ok, false, 'Claude\'s key kept when the owner chose API key for Claude');
+    const {engineEnv} = await import('../src/runner');
+    assert.equal(engineEnv({STUDIO_CLAUDE_API_KEY: '1', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o'}).OPENAI_API_KEY, undefined, 'other companies stay on their plan');
+  } finally { for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'OPENAI_API_KEY', 'STUDIO_CLAUDE_API_KEY']) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
 });
