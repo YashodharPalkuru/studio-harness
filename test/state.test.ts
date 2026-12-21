@@ -138,9 +138,22 @@ test('paid approvals carry the command\'s own estimate from a dry run without --
   const {quoteWith, dryRunArgv} = await import('../src/approvals');
   assert.deepEqual(dryRunArgv(['voice', 'x', '--final', '--confirm']), ['voice', 'x', '--final']);
   assert.equal(dryRunArgv(['publish', 'x', '--upload']), undefined, 'no --confirm, no dry run');
+  for (const bad of [['audition', 'x', '--confirm'], ['explainer', 'voice', 'x', '--confirm'], ['publish', 'x', '--upload', '--confirm'], ['voice', 'x', '--upload', '--confirm']])
+    assert.equal(dryRunArgv(bad), undefined, `never runs ${bad.join(' ')} as the owner to quote it`);
   const s = new MemoryDocStore(), dir = chan();
   const a = await requestApproval(s, 'c', {kind: 'vp', argv: ['voice', 'demo', '--final', '--confirm'], reason: 'final voice'}, {quote: quoteWith(VP, dir)});
   assert.deepEqual(JSON.parse(a.quote!).args, ['voice', 'demo', '--final']);
   const b = await requestApproval(s, 'c', {kind: 'vp', argv: ['publish', 'demo', '--upload'], reason: 'upload'}, {quote: quoteWith(VP, dir)});
   assert.equal(b.quote, undefined);
+});
+
+test('two racing requests for one paid command file one approval', async () => {
+  const {quoteWith} = await import('../src/approvals');
+  const s = new MemoryDocStore(), dir = chan();
+  process.env.FAKE_VP_SLEEP = '300';
+  try {
+    const [a, b] = await Promise.all([1, 2].map(() => requestApproval(s, 'c', {kind: 'vp', argv: ['voice', 'demo', '--final', '--confirm'], reason: 'r'}, {quote: quoteWith(VP, dir)})));
+    assert.equal(a.id, b.id);
+  } finally { delete process.env.FAKE_VP_SLEEP; }
+  assert.equal((await listApprovals(s, 'c', 'pending')).length, 1);
 });

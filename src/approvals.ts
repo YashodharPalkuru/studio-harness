@@ -21,7 +21,14 @@ const of = (i: Item): Approval => { const {pk: _p, sk: _s, _v, ...rest} = i; ret
  * The command without --confirm: vp's contract is that spending happens only with --confirm, so this prints the
  * estimate and spends nothing. It runs outside the agent guard because the guard also refuses --final.
  */
-export const dryRunArgv = (argv: string[]) => (argv.some((x) => x === '--confirm' || x.startsWith('--confirm=')) ? argv.filter((x) => x !== '--confirm' && !x.startsWith('--confirm=')) : undefined);
+/** Commands whose run without --confirm is checked to spend nothing (video-platform cli/voice.ts: "Dry run: nothing generated"). */
+export const QUOTABLE = new Set(['voice']);
+const OUTWARD_FLAGS = ['--upload'];
+export const dryRunArgv = (argv: string[]) => {
+  const confirm = (x: string) => x === '--confirm' || x.startsWith('--confirm=');
+  if (!QUOTABLE.has(argv[0]) || !argv.some(confirm) || argv.some((x) => OUTWARD_FLAGS.some((f) => x === f || x.startsWith(`${f}=`)))) return undefined;
+  return argv.filter((x) => !confirm(x));
+};
 export const quoteWith = (vp: string[], cwd: string) => async (argv: string[]): Promise<string | undefined> => {
   const dry = dryRunArgv(argv);
   if (!dry) return undefined;
@@ -38,10 +45,19 @@ export const requestApproval = async (s: DocStore, channel: string, a: {kind: Ap
   const same = (await listApprovals(s, channel, 'pending')).find((x) => x.kind === a.kind &&
     (a.kind === 'vp' ? JSON.stringify(x.argv) === JSON.stringify(a.argv) : x.lessonId === a.lessonId));
   if (same) return same;
-  const quote = a.kind === 'vp' && risk === 'paid' && o.quote ? await o.quote(a.argv!).catch(() => undefined) : undefined;
-  const ap: Approval = {id: newId(), kind: a.kind, status: 'pending', at: new Date().toISOString(), reason: a.reason, risk, ...(quote ? {quote} : {}),
+  const ap: Approval = {id: newId(), kind: a.kind, status: 'pending', at: new Date().toISOString(), reason: a.reason, risk,
     ...(a.argv ? {argv: a.argv} : {}), ...(a.lessonId ? {lessonId: a.lessonId} : {}), ...(a.run ? {run: a.run} : {}), ...(a.engine ? {engine: a.engine} : {})};
-  await s.put({pk: pk(channel), sk: ap.id, ...ap}, {ifVersion: 0});
+  await s.put({pk: pk(channel), sk: ap.id, ...ap}, {ifVersion: 0}); // filed before the slow quote, so a retry finds it
+  // two requests that raced past the check above: keep the older one, drop ours
+  if (a.kind === 'vp') {
+    const twins = (await listApprovals(s, channel, 'pending')).filter((x) => x.kind === 'vp' && JSON.stringify(x.argv) === JSON.stringify(a.argv));
+    if (twins.length > 1 && twins[0].id !== ap.id) { await s.delete(pk(channel), ap.id); return twins[0]; }
+  }
+  const quote = a.kind === 'vp' && o.quote && dryRunArgv(a.argv!) ? await o.quote(a.argv!).catch(() => undefined) : undefined;
+  if (quote) {
+    await update(s, pk(channel), ap.id, (cur) => (cur && cur.status === 'pending' ? {...cur, pk: pk(channel), sk: ap.id, quote} : undefined));
+    ap.quote = quote;
+  }
   return ap;
 };
 

@@ -1,31 +1,39 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseUsage, priceUsage} from '../src/usage';
+import {parseUsage, priceUsage, UsageParser} from '../src/usage';
 
 const lines = (...xs: unknown[]) => xs.map((x) => JSON.stringify(x)).join('\n');
 
-test('Claude: the result event carries totals, cost, session and model', () => {
+test('Claude (fields as seen on the Mac, 2.1.347): input counts cache reads, cost and session from the result', () => {
   const u = parseUsage(lines(
-    {type: 'system', subtype: 'init', session_id: 's1', model: 'claude-haiku-5-5'},
-    {type: 'assistant', message: {usage: {input_tokens: 5, output_tokens: 5}}},
-    {type: 'result', session_id: 's1', total_cost_usd: 0.0123, num_turns: 4, usage: {input_tokens: 100, cache_creation_input_tokens: 50, cache_read_input_tokens: 900, output_tokens: 70}, modelUsage: {'claude-haiku-5-5': {}}}));
-  assert.deepEqual({s: u.session, m: u.model, i: u.input, o: u.output, c: u.cached, usd: u.usd, t: u.turns}, {s: 's1', m: 'claude-haiku-5-5', i: 150, o: 70, c: 900, usd: 0.0123, t: 4});
+    {type: 'system', subtype: 'init', session_id: '04129eaf', model: 'claude-haiku-5-5', tools: [{input: {model: 'not-me'}}]},
+    {type: 'assistant', message: {model: 'x', usage: {input_tokens: 5, output_tokens: 5}}},
+    {type: 'result', subtype: 'success', is_error: false, num_turns: 7, session_id: '04129eaf', total_cost_usd: 0.00277437,
+      usage: {input_tokens: 10, cache_creation_input_tokens: 9629, cache_read_input_tokens: 34957, output_tokens: 996}, modelUsage: {'claude-haiku-5-5': {}}}), 'claude');
+  assert.deepEqual({s: u.session, m: u.model, i: u.input, c: u.cached, o: u.output, usd: u.usd, t: u.turns, e: u.error},
+    {s: '04129eaf', m: 'claude-haiku-5-5', i: 10 + 9629 + 34957, c: 34957, o: 996, usd: 0.00277437, t: 7, e: undefined});
 });
 test('Claude: an error result is reported', () => {
-  assert.match(parseUsage(lines({type: 'result', is_error: true, result: 'Authentication error', usage: {}})).error ?? '', /Authentication/);
+  assert.match(parseUsage(lines({type: 'result', is_error: true, result: 'Authentication error', usage: {}}), 'claude').error ?? '', /Authentication/);
 });
-test('Codex: turns are summed; priced from the table', () => {
-  const u = parseUsage(lines({type: 'thread.started', thread_id: 't9'}, {type: 'turn.started'},
-    {type: 'turn.completed', usage: {input_tokens: 1000, cached_input_tokens: 400, output_tokens: 200}},
-    {type: 'turn.completed', usage: {input_tokens: 500, cached_input_tokens: 0, output_tokens: 100}}));
-  assert.deepEqual([u.session, u.input, u.cached, u.output, u.turns], ['t9', 1500, 400, 300, 2]);
-  assert.equal(priceUsage(u), undefined, 'no model, no table: unpriced');
-  u.model = 'gpt-6.2-sol';
-  assert.ok(Math.abs(priceUsage(u, {'gpt-6.2': {input: 2, output: 10, cached: 0.2}})! - (1100 * 2 + 300 * 10 + 400 * 0.2) / 1e6) < 1e-12);
+test('Codex (as seen on the Mac, 0.177.4): turns summed; no model in the stream, priced with the run\'s model', () => {
+  const u = parseUsage(lines({type: 'thread.started', thread_id: '01a299b3'}, {type: 'item.completed', item: {usage: {input_tokens: 999}}},
+    {type: 'turn.completed', usage: {input_tokens: 86877, cached_input_tokens: 82929, cache_write_input_tokens: 0, output_tokens: 338}}), 'codex');
+  assert.deepEqual([u.session, u.input, u.cached, u.output, u.turns, u.model], ['01a299b3', 86877, 82929, 338, 1, undefined]);
+  assert.equal(priceUsage(u), undefined, 'unpriced without a model');
+  const usd = priceUsage(u, {'gpt-6.2': {input: 2, output: 10, cached: 0.2}}, 'gpt-6.2-sol')!;
+  assert.ok(Math.abs(usd - ((86877 - 82929) * 2 + 82929 * 0.2 + 338 * 10) / 1e6) < 1e-12);
 });
-test('Antigravity: nested events with usage are found', () => {
+test('Antigravity: only turn events count, so a cumulative end event is not added twice', () => {
   const u = parseUsage(lines({event: 'conversation_start', conversation_start: {conversationId: 'c1'}},
-    {event: 'turn_complete', turn_complete: {usage: {inputTokens: 300, outputTokens: 40}}}));
-  assert.deepEqual([u.session, u.input, u.output], ['c1', 300, 40]);
+    {event: 'turn_complete', turn_complete: {usage: {inputTokens: 300, outputTokens: 40}}},
+    {event: 'conversation_end', conversation_end: {usage: {inputTokens: 300, outputTokens: 40}}}), 'agy');
+  assert.deepEqual([u.session, u.input, u.output, u.turns], ['c1', 300, 40, 1]);
 });
-test('junk lines are ignored', () => { assert.equal(parseUsage('hello\n{bad json\n').turns, 0); });
+test('streamed in odd chunks it gives the same totals', () => {
+  const text = lines({type: 'thread.started', thread_id: 't'}, ...Array.from({length: 50}, () => ({type: 'turn.completed', usage: {input_tokens: 10, output_tokens: 1}})));
+  const p = new UsageParser('codex');
+  for (let i = 0; i < text.length; i += 7) p.write(text.slice(i, i + 7));
+  assert.deepEqual([p.end().input, p.u.turns], [500, 50]);
+});
+test('junk lines are ignored', () => { assert.equal(parseUsage('hello\n{bad json\n', 'codex').turns, 0); });
