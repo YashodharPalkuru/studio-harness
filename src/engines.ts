@@ -31,17 +31,23 @@ const toml = (s: string) => JSON.stringify(s); // a TOML basic string is a JSON 
  * (and before Codex's `resume`); allowedTools join Claude's --allowedTools; allow joins agy's --settings
  * permissions.allow; workspaceFiles go in the channel folder (agy reads its MCP servers only from there).
  */
-export type Attach = {args: string[]; allowedTools: string[]; allow: string[]; workspaceFiles: Record<string, string>};
+export type Attach = {args: string[]; allowedTools: string[]; allow: string[]; workspaceFiles: Record<string, string>;
+  /** For the engine process (agy hands its environment to the server it starts): the per-video values, so the shared
+      workspace file is the same for every video of the channel. */
+  env: Record<string, string>};
+const PER_RUN = ['HARNESS_RUN', 'HARNESS_TRACE', 'HARNESS_ENGINE'];
 export const attachSpec = (engine: EngineId, mcp: McpCommand): Attach => {
   const server = {command: mcp.command, args: mcp.args, env: mcp.env};
-  if (engine === 'claude') return {args: ['--mcp-config', JSON.stringify({mcpServers: {vp: server}})], allowedTools: ['mcp__vp'], allow: [], workspaceFiles: {}};
+  if (engine === 'claude') return {args: ['--mcp-config', JSON.stringify({mcpServers: {vp: server}})], allowedTools: ['mcp__vp'], allow: [], workspaceFiles: {}, env: {}};
   if (engine === 'codex') {
     const env = `{${Object.entries(mcp.env).map(([k, v]) => `${k} = ${toml(v)}`).join(', ')}}`;
     return {args: ['-c', `mcp_servers.vp.command=${toml(mcp.command)}`, '-c', `mcp_servers.vp.args=[${mcp.args.map(toml).join(', ')}]`, '-c', `mcp_servers.vp.env=${env}`],
-      allowedTools: [], allow: [], workspaceFiles: {}};
+      allowedTools: [], allow: [], workspaceFiles: {}, env: {}};
   }
+  const shared = {...server, env: Object.fromEntries(Object.entries(mcp.env).filter(([k]) => !PER_RUN.includes(k)))};
   return {args: [], allowedTools: [], allow: TOOLS.map((t) => `mcp(vp/${t.name})`),
-    workspaceFiles: {'.agents/mcp_config.json': JSON.stringify({'harness-managed': true, mcpServers: {vp: server}}, null, 2)}};
+    workspaceFiles: {'.agents/mcp_config.json': JSON.stringify({'harness-managed': true, mcpServers: {vp: shared}}, null, 2)},
+    env: Object.fromEntries(Object.entries(mcp.env).filter(([k]) => PER_RUN.includes(k)))};
 };
 
 /** The engine's command line for one prompt, with the harness server as its only MCP server. dir = where config files go. */

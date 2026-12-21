@@ -2,6 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {attachSpec, engineCall} from '../src/engines';
 import {stepPrompt} from '../src/steps';
 
@@ -60,13 +63,23 @@ test('attach: only the pieces that add the harness tools to a lead the studio st
   assert.ok(!x.args.includes('-s'), 'the lead keeps its own sandbox');
   const a = attachSpec('agy', mcp);
   assert.ok(a.allow.includes('mcp(vp/video_status)'));
-  assert.equal(JSON.parse(a.workspaceFiles['.agents/mcp_config.json']).mcpServers.vp.command, '/n');
+  const file = JSON.parse(a.workspaceFiles['.agents/mcp_config.json']).mcpServers.vp;
+  assert.equal(file.command, '/n');
+  assert.equal(file.env.HARNESS_RUN, undefined, 'the shared file names no video');
+  assert.deepEqual(a.env, {HARNESS_RUN: 'lead-tea'});
 });
 
 test('harness attach prints one trace per video for the lead', () => {
-  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../cli/harness.mjs', import.meta.url)), 'attach', '--engine', 'codex', '--slug', 'tea', '--channel', '/tmp/ch'], {encoding: 'utf8'});
+  const ch = mkdtempSync(join(tmpdir(), 'h-attach-'));
+  const cli = fileURLToPath(new URL('../cli/harness.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [cli, 'attach', '--engine', 'codex', '--slug', 'tea', '--channel', ch, '--vp', 'node /p/cli/vp.mjs'], {encoding: 'utf8'});
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout);
-  assert.ok(j.args.some((a: string) => a.includes('HARNESS_TRACE = "/tmp/ch/.harness/runs/lead-tea/trace.jsonl"')), j.args.join(' '));
+  assert.ok(j.args.some((a: string) => a.includes(`HARNESS_TRACE = "${ch}/.harness/runs/lead-tea/trace.jsonl"`)), j.args.join(' '));
+  assert.ok(j.args.some((a: string) => a.includes('HARNESS_VP = "node /p/cli/vp.mjs"')), 'the studio\'s own vp');
+  spawnSync(process.execPath, [cli, 'attach', '--engine', 'codex', '--slug', 'tea', '--channel', ch]);
+  const runs = spawnSync(process.execPath, [cli, 'runs', '--channel', ch, '--json'], {encoding: 'utf8'});
+  const rows = JSON.parse(runs.stdout);
+  assert.deepEqual(rows.map((x: {run: string; step: string; runs: number}) => [x.run, x.step, x.runs]), [['lead-tea', 'lead', 1]], 'listed once');
   assert.notEqual(spawnSync(process.execPath, [fileURLToPath(new URL('../cli/harness.mjs', import.meta.url)), 'attach', '--engine', 'codex', '--slug', '../x', '--channel', '/tmp/ch']).status, 0);
 });

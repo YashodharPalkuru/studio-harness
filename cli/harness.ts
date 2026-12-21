@@ -122,8 +122,11 @@ if (cmd === 'serve') {
   if (!isEngine(engine)) die(`--engine: one of ${ENGINES.join(', ')}`);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) die('--slug: a video slug');
   const channel = resolve(flag('channel') ?? die('--channel <dir>')), run = `lead-${slug}`;
-  const vp = flag('vp') ? vpArgv(flag('vp')).join(' ') : undefined;
-  const mcp = serveCommand({engine: engine as EngineId, channel, vp, traceFile: join(channel, '.harness', 'runs', run, 'trace.jsonl'), run});
+  const vpFlag = flag('vp'), vp = vpFlag ? vpArgv(vpFlag).join(' ') : undefined;
+  const traceFile = join(channel, '.harness', 'runs', run, 'trace.jsonl');
+  const mcp = serveCommand({engine: engine as EngineId, channel, vp, traceFile, run});
+  // `harness runs` lists a trace by its run-start: one per video lead, written the first time
+  if (!readTrace(traceFile).some((e) => e.t === 'run-start')) new Trace(traceFile, run).write({t: 'run-start', engine, step: 'lead', slug});
   console.log(JSON.stringify(attachSpec(engine as EngineId, mcp)));
 } else if (cmd === 'runs') {
   const json = bool('json'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.');
