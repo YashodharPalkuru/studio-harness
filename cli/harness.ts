@@ -3,15 +3,29 @@
  * harness run <step> <slug> --engine claude|codex|agy --channel <dir> [--model m] [--vp ...] [--dry]   one step on one engine
  * harness eval <set.json> [--json]                                                     does the scorer agree with the owner?
  * harness trace <file.jsonl> [--json]                                                   what a run did
+ *
+ * Owner commands (all take --channel <dir>; the store is HARNESS_STORE, default <channel>/.harness/store):
+ * harness approvals [--all]              what agents asked for        harness approve <id> | deny <id> ["note"]
+ * harness jobs [--all]                   durable jobs                 harness jobs work [--once] [--machine mac|cloud]
+ * harness jobs add <vp args...>          queue a long command         harness jobs cancel <id>
+ * harness memory [--all]                 lessons                      harness memory add "<text>" --source <s> [--tags a,b]
+ * harness memory retire <id>             stop using a lesson          harness policy <vp args...>   what an agent may do with it
+ * harness store init                     create the DynamoDB table (HARNESS_STORE=dynamo:<table>[@region])
  */
 import {spawn} from 'node:child_process';
-import {mkdirSync, readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {engineCall, isEngine, writeFiles, ENGINES} from '../src/engines';
 import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
+import {approve, denyApproval, listApprovals} from '../src/approvals';
+import {channelInfo} from '../src/channel';
+import {cancelJob, enqueue, listJobs, work} from '../src/jobs';
+import {addLesson, listLessons, setLessonStatus} from '../src/memory';
+import {classify} from '../src/policy';
 import {createServer} from '../src/server';
+import {openStore} from '../src/store';
 import {isStep, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
 
@@ -20,7 +34,8 @@ const die = (m: string): never => { console.error(`harness: ${m}`); process.exit
 const argv = process.argv.slice(2);
 const flag = (n: string) => { const i = argv.indexOf(`--${n}`); if (i < 0) return undefined; const v = argv[i + 1]; argv.splice(i, 2); return v ?? die(`--${n} needs a value`); };
 const bool = (n: string) => { const i = argv.indexOf(`--${n}`); if (i < 0) return false; argv.splice(i, 1); return true; };
-const vpArgv = (s: string | undefined) => (s ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean);
+// vp runs in the channel folder: a relative path in --vp means from here, so make it absolute now
+const vpArgv = (s: string | undefined) => (s ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean).map((a) => (a.includes('/') && existsSync(a) ? resolve(a) : a));
 const newRun = () => `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}-${Math.random().toString(36).slice(2, 6)}`;
 
 const [cmd, ...rest] = argv;
@@ -28,8 +43,9 @@ if (!cmd || cmd === 'help' || cmd === '--help') { console.log(USAGE.trim()); pro
 
 if (cmd === 'serve') {
   const channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? die('--channel <dir>'));
-  const trace = new Trace(flag('trace') ?? process.env.HARNESS_TRACE, flag('run') ?? process.env.HARNESS_RUN ?? newRun());
-  const server = createServer({channel, vp: vpArgv(flag('vp')), trace});
+  const run = flag('run') ?? process.env.HARNESS_RUN ?? newRun();
+  const trace = new Trace(flag('trace') ?? process.env.HARNESS_TRACE, run);
+  const server = createServer({channel, vp: vpArgv(flag('vp')), trace, store: await openStore(channel), run, engine: process.env.HARNESS_ENGINE});
   await server.connect(new StdioServerTransport());
 } else if (cmd === 'run') {
   const engine = flag('engine') ?? 'claude', model = flag('model'), vp = flag('vp'), dry = bool('dry');
@@ -43,7 +59,8 @@ if (cmd === 'serve') {
   const traceFile = join(dir, 'trace.jsonl'), trace = new Trace(traceFile, run);
   const self = fileURLToPath(new URL('./harness.mjs', import.meta.url));
   const mcp = {command: process.execPath, args: [self, 'serve'],
-    env: {HARNESS_CHANNEL: channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, ...(vp ? {HARNESS_VP: vp} : {})}};
+    env: {HARNESS_CHANNEL: channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: engine,
+      ...(vp ? {HARNESS_VP: vp} : {}), ...(process.env.HARNESS_STORE ? {HARNESS_STORE: process.env.HARNESS_STORE} : {})}};
   const call = engineCall(engine as 'claude', mcp, stepPrompt(step as keyof typeof STEPS, slug), dir, model);
   writeFiles(call);
   if (dry) { console.log(JSON.stringify({run, bin: call.bin, args: call.args, files: Object.keys(call.files)}, null, 2)); process.exit(0); }
@@ -74,4 +91,59 @@ if (cmd === 'serve') {
     console.log(`${s.runs} run(s), ${s.calls} tool calls, ${s.failed} failed, ${(s.ms / 1000).toFixed(1)} s in tools`);
     for (const [t, b] of Object.entries(s.byTool).sort((a, b) => b[1].calls - a[1].calls)) console.log(`  ${t.padEnd(16)} ${b.calls} calls, ${b.failed} failed, ${(b.ms / 1000).toFixed(1)} s`);
   }
+} else if (['approvals', 'approve', 'deny', 'jobs', 'memory', 'policy', 'store'].includes(cmd)) {
+  await owner(cmd);
 } else die(`unknown command "${cmd}"\n${USAGE}`);
+
+async function owner(cmd: string) {
+  const all = bool('all'), once = bool('once'), source = flag('source'), tagsFlag = flag('tags'), machineFlag = flag('machine'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), vp = vpArgv(flag('vp'));
+  const [, sub, ...args] = argv;
+  if (cmd === 'policy') {
+    const d = classify(argv.slice(1));
+    console.log(`${d.risk}: ${d.why}`); return;
+  }
+  const s = await openStore(channel), ch = channelInfo(channel).id;
+  const day = (iso?: string) => (iso ? iso.slice(0, 16).replace('T', ' ') : '');
+  if (cmd === 'store') {
+    if (sub !== 'init') die('store init');
+    if (!('ensureTable' in s)) { console.log(`local store at ${(s as {dir?: string}).dir}: nothing to create`); return; }
+    console.log(`table ${await (s as unknown as {ensureTable(): Promise<string>}).ensureTable()}`); return;
+  }
+  if (cmd === 'approvals') {
+    const xs = await listApprovals(s, ch, all ? undefined : 'pending');
+    if (!xs.length) console.log(all ? 'no approvals' : 'nothing waiting for you');
+    for (const a of xs) console.log(`${a.id}  ${a.status.padEnd(8)} ${String(a.risk).padEnd(8)} ${a.kind === 'vp' ? `vp ${a.argv!.join(' ')}` : 'lesson'}  ${day(a.at)}\n    ${a.reason}${a.result ? `\n    exit ${a.result.code}` : ''}`);
+    return;
+  }
+  if (cmd === 'approve' || cmd === 'deny') {
+    const id = sub ?? die(`${cmd} <id>`);
+    const a = cmd === 'deny' ? await denyApproval(s, ch, id, args.join(' ') || undefined)
+      : await approve(s, ch, id, {vp, cwd: channel, onLesson: async (lid) => { await setLessonStatus(s, ch, lid, 'active'); }});
+    console.log(`${a.id} ${a.status}${a.result ? ` (exit ${a.result.code})\n${a.result.tail.slice(-1500)}` : ''}`);
+    process.exit(a.status === 'failed' ? 1 : 0);
+  }
+  if (cmd === 'jobs') {
+    if (sub === 'work') {
+      const machine = (machineFlag ?? 'any') as 'mac' | 'cloud' | 'any';
+      const n = await work(s, ch, {vp, cwd: channel, once, machine, log: (m) => console.log(m)});
+      console.log(`${n} job(s) run`); return;
+    }
+    if (sub === 'add') { const {job, existing} = await enqueue(s, ch, args, {by: 'owner'}); console.log(`${existing ? 'already queued' : 'queued'} ${job.id}`); return; }
+    if (sub === 'cancel') { const j = await cancelJob(s, ch, args[0] ?? die('jobs cancel <id>')); console.log(j ? `${j.id} ${j.status}` : 'no such job'); return; }
+    const js = (await listJobs(s, ch)).filter((j) => all || j.status === 'queued' || j.status === 'running');
+    if (!js.length) console.log(all ? 'no jobs' : 'no queued or running jobs (--all for finished ones)');
+    for (const j of js) console.log(`${j.id}  ${j.status.padEnd(9)} try ${j.attempts}/${j.maxAttempts}  vp ${j.argv.join(' ')}  ${day(j.at)}${j.code !== undefined ? `  exit ${j.code}` : ''}`);
+    return;
+  }
+  if (cmd === 'memory') {
+    if (sub === 'add') {
+      const src = source ?? 'owner', tags = tagsFlag?.split(',').filter(Boolean);
+      const l = await addLesson(s, ch, {text: args.join(' '), source: src, by: 'owner', tags, active: true});
+      console.log(`lesson ${l.id} ${l.status}`); return;
+    }
+    if (sub === 'retire') { const l = await setLessonStatus(s, ch, args[0] ?? die('memory retire <id>'), 'retired'); console.log(`${l.id} ${l.status}`); return; }
+    const ls = (await listLessons(s, ch)).filter((l) => all || l.status !== 'retired');
+    if (!ls.length) console.log('no lessons yet');
+    for (const l of ls) console.log(`${l.id}  ${l.status.padEnd(8)} ${l.text}  (${l.source}, ${day(l.at)}${l.expires ? `, until ${l.expires.slice(0, 10)}` : ''})`);
+  }
+}

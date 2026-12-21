@@ -2,12 +2,17 @@
  * The MCP server: the TOOLS from tools.ts, run against one channel folder. Every engine (Claude Code, Codex,
  * Antigravity) connects to the same server, so a step behaves the same whichever model leads it.
  */
-import {execFile} from 'node:child_process';
 import {existsSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {join, relative, resolve} from 'node:path';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import {parse} from 'yaml';
+import {channelInfo} from './channel';
+import {requestApproval} from './approvals';
+import {enqueue, getJob, listJobs} from './jobs';
+import {addLesson, formatLessons, recall} from './memory';
+import {agentMay, classify} from './policy';
+import type {DocStore} from './store';
 import {TOOLS, type ToolDef} from './tools';
+import {runVp as vp} from './vprun';
 import {Trace} from './trace';
 
 export type ServerOptions = {
@@ -17,18 +22,18 @@ export type ServerOptions = {
   vp: string[];
   trace?: Trace;
   timeoutMs?: number;
+  /** Shared state: approvals, jobs, memory. Without it those tools say the store is off. */
+  store?: DocStore;
+  /** Which engine and run are calling, for the records. */
+  engine?: string;
+  run?: string;
 };
 
 /** Output longer than this is cut, head and tail kept: the model needs the gist and the error, not 2 MB of log. */
 export const MAX_OUT = 60_000;
 const clip = (s: string) => (s.length <= MAX_OUT ? s : `${s.slice(0, MAX_OUT / 2)}\n… ${s.length - MAX_OUT} characters cut …\n${s.slice(-MAX_OUT / 2)}`);
 
-export const videosDir = (channel: string): string => {
-  try {
-    const y = parse(readFileSync(join(channel, 'channel.yaml'), 'utf8')) as {paths?: {videos?: string}};
-    return join(channel, y?.paths?.videos ?? 'videos');
-  } catch { return join(channel, 'videos'); }
-};
+export const videosDir = (channel: string): string => channelInfo(channel).videos;
 
 /** A path inside dir, or an error: no ../, no absolute paths out of the folder. */
 export const inside = (dir: string, file: string): string => {
@@ -39,14 +44,10 @@ export const inside = (dir: string, file: string): string => {
 
 type Result = {text: string; code: number | null};
 
-const runVp = (o: ServerOptions, args: string[]): Promise<Result> => new Promise((done) => {
-  const [bin, ...pre] = o.vp;
-  execFile(bin, [...pre, ...args], {cwd: o.channel, timeout: o.timeoutMs ?? 15 * 60_000, maxBuffer: 32 << 20,
-    env: {...process.env, VP_AGENT_RUN: '1'}}, (err, stdout, stderr) => {
-    const code = err ? (typeof (err as {code?: unknown}).code === 'number' ? (err as {code: number}).code : null) : 0;
-    done({text: [stdout, stderr].filter((s) => s && s.trim()).join('\n--- stderr ---\n') || (err ? String(err.message) : ''), code});
-  });
-});
+const runVp = async (o: ServerOptions, args: string[]): Promise<Result> => {
+  const r = await vp(args, {vp: o.vp, cwd: o.channel, agentRun: true, timeoutMs: o.timeoutMs ?? 15 * 60_000});
+  return {text: r.out.trim(), code: r.code};
+};
 
 const lessons = (channel: string): string => {
   const parts: string[] = [];
@@ -59,8 +60,11 @@ const lessons = (channel: string): string => {
   return parts.join('\n\n') || 'The channel has no CLAUDE.md, playbook/ or lessons/ yet.';
 };
 
-const fileTool = (o: ServerOptions, t: ToolDef, a: Record<string, any>): Result => {
-  if (t.file === 'lessons') return {text: lessons(o.channel), code: 0};
+const fileTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
+  if (t.file === 'lessons') {
+    const store = o.store ? formatLessons(await recall(o.store, channelInfo(o.channel).id, {limit: 50})) : '';
+    return {text: `${lessons(o.channel)}${store ? `\n\n## Approved lessons (shared store)\n${store}` : ''}`, code: 0};
+  }
   const vdir = join(videosDir(o.channel), a.slug);
   if (!existsSync(vdir)) throw new Error(`no video "${a.slug}" in ${relative(o.channel, videosDir(o.channel)) || '.'}`);
   const p = inside(vdir, a.file);
@@ -73,10 +77,49 @@ const fileTool = (o: ServerOptions, t: ToolDef, a: Record<string, any>): Result 
   return {text: `wrote ${a.slug}/${a.file} (${Buffer.byteLength(a.text)} bytes)`, code: 0};
 };
 
+const ok = (text: string): Result => ({text, code: 0});
+const no = (text: string): Result => ({text, code: 1});
+
+const custom = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
+  const ch = channelInfo(o.channel).id, s = o.store;
+  if (t.custom === 'vp_run') {
+    const d = classify(a.argv);
+    if (agentMay(d)) return runVp(o, a.argv);
+    if (d.risk === 'long') return no(`vp ${a.argv[0]} runs long (${d.why}): queue it with job_start instead.`);
+    if (d.risk === 'paid' || d.risk === 'outward') return no(`vp ${a.argv.join(' ')} is ${d.risk} (${d.why}): file it with request_approval and tell the owner.`);
+    return no(`refused: ${d.why}. This is the owner's to do.`);
+  }
+  if (!s) return no('the shared store is off for this run (no HARNESS_STORE), so jobs, approvals and memory are unavailable');
+  if (t.custom === 'job_start') {
+    const {job, existing} = await enqueue(s, ch, a.argv, {by: o.engine, run: o.run});
+    return ok(`${existing ? 'Already queued' : 'Queued'}: job ${job.id} (${job.status}). Check it later with job_status; do not wait in a loop.`);
+  }
+  if (t.custom === 'job_status') {
+    if (a.id) { const j = await getJob(s, ch, a.id); return j ? ok(JSON.stringify(j, null, 2)) : no(`no job ${a.id}`); }
+    const js = (await listJobs(s, ch)).slice(-10).reverse();
+    return ok(js.map((j) => `${j.id} ${j.status.padEnd(9)} vp ${j.argv.join(' ')}${j.code !== undefined ? ` (exit ${j.code})` : ''}`).join('\n') || 'no jobs');
+  }
+  if (t.custom === 'request_approval') {
+    const ap = await requestApproval(s, ch, {kind: 'vp', argv: a.argv, reason: a.reason, run: o.run, engine: o.engine});
+    return ok(`Filed for the owner as approval ${ap.id} (${ap.risk}). Stop here and tell the owner what is waiting and why.`);
+  }
+  if (t.custom === 'memory_recall') {
+    const ls = await recall(s, ch, {query: a.query, tags: a.tags});
+    return ok(ls.length ? formatLessons(ls) : 'no matching approved lessons');
+  }
+  if (t.custom === 'memory_propose') {
+    const l = await addLesson(s, ch, {text: a.text, source: a.source, by: o.engine ?? 'agent', tags: a.tags, why: a.why, expiresDays: a.expiresDays});
+    if (l.status !== 'proposed') return ok(`Already in memory as lesson ${l.id} (${l.status}).`);
+    const ap = await requestApproval(s, ch, {kind: 'lesson', lessonId: l.id, reason: `New lesson: ${l.text}`, run: o.run, engine: o.engine});
+    return ok(`Proposed lesson ${l.id}; it waits for the owner as approval ${ap.id}.`);
+  }
+  return no(`unknown tool ${t.name}`);
+};
+
 export const callTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
   const t0 = Date.now();
   let r: Result, error: string | undefined;
-  try { r = t.vp ? await runVp(o, t.vp(a)) : fileTool(o, t, a); }
+  try { r = t.vp ? await runVp(o, t.vp(a)) : t.custom ? await custom(o, t, a) : await fileTool(o, t, a); }
   catch (e) { error = (e as Error).message; r = {text: error, code: null}; }
   o.trace?.write({t: 'tool', tool: t.name, args: a.text !== undefined ? {...a, text: `<${String(a.text).length} chars>`} : a,
     ok: r.code === 0, code: r.code, ms: Date.now() - t0, outBytes: Buffer.byteLength(r.text), ...(error ? {error} : {})});
