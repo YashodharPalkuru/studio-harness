@@ -1,0 +1,21 @@
+# Plan
+
+Phases from the harness plan of 21 Dec 2026 (owner approved; full autonomy to build, review and merge).
+
+| # | Phase | Status |
+|---|---|---|
+| P0 | Fast-fail: core vp commands as MCP tools, trace per run, engine command lines, eval agreement check | built |
+| P1 | All agent-safe vp commands as tools, with risk levels | |
+| P2 | Shared memory: store on the cloud, lessons with source/date/expiry, memory tools | |
+| P3 | Durable jobs: resume after crash or sleep, safe retries, any machine | |
+| P4 | Eval suite and scoreboard per engine, skill and style version | |
+| P5 | Traces with tokens and cost, quote before paid media | |
+| P6 | One policy file per tool, approvals inbox | |
+| P7 | Cloud workers from the same queue | |
+
+## P0 facts (checked)
+- Claude Code 2.1.353 with `--mcp-config <file> --strict-mcp-config --tools ''` connects to `harness serve` and sees
+  exactly the 13 harness tools, no built-in tools (cloud container, 21 Dec). Signed-in runs happen on the Mac.
+- Against video-platform main a1c730d: video_status, voices_list, style_list, channel_lessons answer; shot_cards and
+  video_check report vp's own errors as tool errors.
+- Unverified: Antigravity reading `mcpServers` from `--settings`; Codex `-c mcp_servers.*` overrides on the Mac's version.
