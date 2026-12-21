@@ -8,7 +8,7 @@ import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {engineCall, writeFiles, type EngineId} from './engines';
-import {stepPrompt, type StepId} from './steps';
+import {stepPrompt, type Picks, type StepId} from './steps';
 import {absoluteStoreSpec} from './store';
 import {Trace} from './trace';
 import {runVp} from './vprun';
@@ -81,7 +81,9 @@ export type StepOptions = {engine: EngineId; step: StepId; slug: string; channel
   /** Extra environment for the engine and its tools (bench: VOICE_LEDGER inside the run's channel copy). */
   env?: Record<string, string>;
   /** Where the run's trace folder goes (default <channel>/.harness/runs), and whose prices.json applies (default channel). */
-  runsDir?: string; pricesFrom?: string};
+  runsDir?: string; pricesFrom?: string;
+  /** owner: write the options for the owner to pick in the studio; agent (default, bench): pick and say why. */
+  picks?: Picks};
 
 /** Write files into the channel for the run's length, one holder at a time (a lock file), and take them away after. */
 const holdWorkspaceFiles = async (channel: string, files: Record<string, string>): Promise<() => void> => {
@@ -132,7 +134,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   const store = o.storeSpec ? absoluteStoreSpec(o.storeSpec) : absoluteStoreSpec();
   const mcp = {command: process.execPath, args: [HARNESS_CLI, 'serve'],
     env: {...engineEnv(o.env ?? {}), HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
-  const call = engineCall(o.engine, mcp, stepPrompt(o.step, o.slug), dir, o.model);
+  const call = engineCall(o.engine, mcp, stepPrompt(o.step, o.slug, o.picks), dir, o.model);
   writeFiles(call);
   // agy reads MCP servers only from <workspace>/.agents/mcp_config.json: one agy run per channel at a time holds it
   const release = call.workspaceFiles ? await holdWorkspaceFiles(o.channel, call.workspaceFiles) : undefined;

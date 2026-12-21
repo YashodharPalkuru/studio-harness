@@ -152,3 +152,22 @@ test('trace: a failed call keeps only its error lines, with secrets blanked', as
   assert.doesNotMatch(e, /hook is about jets/); assert.doesNotMatch(e, /ghp_zzzz/); assert.match(e, /refused/);
   assert.equal(errorLines('just a body'), 'failed (no error line in the output)');
 });
+
+test('skill: engines read the platform\'s own skill, whole or one step, found from the vp command', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-'));
+  cpSync(join(FIX, 'channel'), dir, {recursive: true});
+  const server = createServer({channel: dir, vp: [process.execPath, join(FIX, 'vp-root', 'cli', 'vp.mjs')]});
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'test', version: '0'});
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const call = async (args: Record<string, unknown>) => { const r = await client.callTool({name: 'skill', arguments: args}) as {content: {text: string}[]; isError?: boolean}; return {text: r.content.map((c) => c.text).join(''), isError: !!r.isError}; };
+  const facts = await call({name: 'video-explainer', step: 'Facts'});
+  assert.equal(facts.isError, false, facts.text);
+  assert.match(facts.text, /Read channel\.yaml first/); assert.match(facts.text, /Numbered facts/);
+  assert.doesNotMatch(facts.text, /Three scripts/, 'only the asked step');
+  assert.doesNotMatch(facts.text, /^name:/m, 'no front matter');
+  assert.match((await call({name: 'video-explainer'})).text, /Three scripts/);
+  const bad = await call({name: 'nope'});
+  assert.equal(bad.isError, true); assert.match(bad.text, /there are: video-explainer/);
+  assert.match((await call({name: 'video-explainer', step: 'Voice'})).text, /steps: Topic, Facts, Story/);
+});

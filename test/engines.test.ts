@@ -35,3 +35,11 @@ test('a step prompt forbids shell, spending and picks.json', () => {
   const p = stepPrompt('shots', 'demo');
   assert.match(p, /ONLY the tools/); assert.match(p, /Never spend money/); assert.match(p, /picks\.json/); assert.match(p, /"demo"/);
 });
+
+test('step prompts: Facts/Story/Shots follow the platform skill; the studio (owner picks) never gets a picked file written', async () => {
+  const {stepPrompt} = await import('../src/steps');
+  assert.match(stepPrompt('facts', 'x'), /skill with name "video-explainer" and step "Facts"/);
+  assert.match(stepPrompt('story', 'x', 'owner'), /Do NOT write story\.md/);
+  assert.match(stepPrompt('story', 'x', 'agent'), /Write story\.md with the best one/);
+  assert.match(stepPrompt('shots', 'x', 'owner'), /shots-drafts\.json/);
+});
