@@ -33,7 +33,7 @@ import {addLesson, listLessons, setLessonStatus} from '../src/memory';
 import {classify} from '../src/policy';
 import {cloudOptions, createServer} from '../src/server';
 import {openStore} from '../src/store';
-import {isStep, stepPrompt, STEPS} from '../src/steps';
+import {isStep, ownerPickable, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
 
 const USAGE = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0].replace(/^\/\*\*\n/, '').replace(/^ \* ?/gm, '');
@@ -62,6 +62,7 @@ if (cmd === 'serve') {
   if (!isEngine(engine)) die(`--engine: one of ${ENGINES.join(', ')}`);
   if (!step || !isStep(step)) die(`step: one of ${Object.keys(STEPS).join(', ')}`);
   if (!slug) die('a video slug');
+  if (picks === 'owner' && !ownerPickable(step as keyof typeof STEPS)) die(`--picks owner: ${step} makes every pick itself; run facts, story and shots one at a time`);
   if (dry) {
     const call = engineCall(engine as 'claude', {command: process.execPath, args: [HARNESS_CLI, 'serve'], env: {HARNESS_CHANNEL: channel}}, stepPrompt(step as keyof typeof STEPS, slug, picks as 'owner'), '<run dir>', model);
     console.log(JSON.stringify({bin: call.bin, args: call.args, files: Object.keys(call.files), env: call.env}, null, 2)); process.exit(0);

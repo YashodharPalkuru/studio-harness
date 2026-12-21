@@ -165,9 +165,19 @@ test('skill: engines read the platform\'s own skill, whole or one step, found fr
   assert.equal(facts.isError, false, facts.text);
   assert.match(facts.text, /Read channel\.yaml first/); assert.match(facts.text, /Numbered facts/);
   assert.doesNotMatch(facts.text, /Three scripts/, 'only the asked step');
+  assert.match(facts.text, /Never run --confirm/, 'rules after the steps come with every step');
   assert.doesNotMatch(facts.text, /^name:/m, 'no front matter');
   assert.match((await call({name: 'video-explainer'})).text, /Three scripts/);
   const bad = await call({name: 'nope'});
   assert.equal(bad.isError, true); assert.match(bad.text, /there are: video-explainer/);
   assert.match((await call({name: 'video-explainer', step: 'Voice'})).text, /steps: Topic, Facts, Story/);
+});
+
+test('skill root: found through a small wrapper script that names cli/vp.mjs', async () => {
+  const {vpRoot} = await import('../src/skills');
+  const {writeFileSync, chmodSync} = await import('node:fs');
+  const bin = mkdtempSync(join(tmpdir(), 'bin-')), w = join(bin, 'vp');
+  writeFileSync(w, `#!/bin/sh\nexec node "${join(FIX, 'vp-root', 'cli', 'vp.mjs')}" "$@"\n`); chmodSync(w, 0o755);
+  assert.equal(vpRoot(['vp'], '/', {PATH: bin}), join(FIX, 'vp-root'));
+  assert.equal(vpRoot(['nothing'], '/', {PATH: bin, HARNESS_VP_ROOT: '/x'}), '/x');
 });

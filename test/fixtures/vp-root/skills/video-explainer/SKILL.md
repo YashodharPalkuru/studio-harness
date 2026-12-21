@@ -12,3 +12,6 @@ Read channel.yaml first.
 1. **Topic** (you pick). Three topics.
 2. **Facts** (auto). Numbered facts with sources. Run `vp helper research`.
 3. **Story** (you pick). Three scripts.
+
+## Never
+- Never run --confirm.
