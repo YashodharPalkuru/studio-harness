@@ -15,6 +15,7 @@ import type {DocStore} from './store';
 import {TOOLS, type ToolDef} from './tools';
 import {runVp as vp} from './vprun';
 import {Trace} from './trace';
+import {skillText, vpRoot} from './skills';
 
 export type ServerOptions = {
   /** The channel folder (holds channel.yaml). */
@@ -62,6 +63,11 @@ const lessons = (channel: string): string => {
 };
 
 const fileTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
+  if (t.file === 'skill') {
+    const root = vpRoot(o.vp, o.channel);
+    if (!root) throw new Error('the platform\'s skills folder was not found from the vp command (set HARNESS_VP_ROOT to video-platform\'s folder)');
+    return {text: skillText(root, a.name, a.step), code: 0};
+  }
   if (t.file === 'lessons') {
     let store = '';
     try { store = o.store ? formatLessons(await recall(o.store, channelInfo(o.channel).id, {limit: 50})) : ''; }
