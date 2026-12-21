@@ -65,9 +65,9 @@ export const engineCall = (engine: EngineId, mcp: McpCommand, prompt: string, di
       '-c', `mcp_servers.vp.command=${toml(mcp.command)}`, '-c', `mcp_servers.vp.args=[${mcp.args.map(toml).join(', ')}]`,
       '-c', `mcp_servers.vp.env=${env}`, ...(model ? ['-m', model] : []), prompt]};
   }
-  const cfg = join(dir, 'settings.agy.json');
-  return {bin: 'agy', files: {[cfg]: JSON.stringify({permissions: {allow: TOOLS.map((t) => `mcp(vp/${t.name})`)}}, null, 2)},
-    workspaceFiles: {'.agents/mcp_config.json': JSON.stringify({'harness-managed': true, mcpServers: {vp: server}}, null, 2)},
+  const cfg = join(dir, 'settings.agy.json'), a = attachSpec('agy', mcp);
+  return {bin: 'agy', files: {[cfg]: JSON.stringify({permissions: {allow: a.allow}}, null, 2)}, env: a.env,
+    workspaceFiles: a.workspaceFiles,
     args: ['-p', prompt, '--settings', cfg, '--output-format', 'stream-json', ...(model ? ['--model', model] : [])]};
 };
 

@@ -97,15 +97,16 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
-  const written: string[] = [], made: string[] = [];
+  const written: {p: string; before?: string}[] = [], made: string[] = [];
   for (const [rel, text] of Object.entries(files)) {
-    const p = join(channel, rel);
-    if (existsSync(p) && !readFileSync(p, 'utf8').includes('"harness-managed"')) continue; // the owner's own file: leave it
+    const p = join(channel, rel), before = existsSync(p) ? readFileSync(p, 'utf8') : undefined;
+    if (before !== undefined && !before.includes('"harness-managed"')) continue; // the owner's own file: leave it
     if (!existsSync(dirname(p))) made.push(dirname(p));
-    mkdirSync(dirname(p), {recursive: true}); writeFileSync(p, text); written.push(p);
+    mkdirSync(dirname(p), {recursive: true}); writeFileSync(p, text); written.push({p, before});
   }
   return () => {
-    for (const p of written) rmSync(p, {force: true});
+    // a studio lead's file (harness attach) goes back as it was; ours goes
+    for (const w of written) if (w.before !== undefined) writeFileSync(w.p, w.before); else rmSync(w.p, {force: true});
     for (const d of made) { try { if (!readdirSync(d).length) rmdirSync(d); } catch { /* not empty or gone */ } } // leave no empty .agents/
     rmSync(lock, {force: true});
   };
