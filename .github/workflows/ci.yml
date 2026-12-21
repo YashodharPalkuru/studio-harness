@@ -5,6 +5,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports: ['8000:8000']
+    env:
+      HARNESS_TEST_DYNAMO: http://127.0.0.1:8000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,3 +24,17 @@ jobs:
         run: |
           node cli/harness.mjs help
           for e in claude codex agy; do node cli/harness.mjs run smoke demo --engine $e --channel test/fixtures/channel --dry > /dev/null; done
+          node cli/harness.mjs policy voice x --final --confirm | grep -q '^paid'
+      - name: Owner commands against DynamoDB Local
+        env:
+          HARNESS_STORE: dynamo:ci-harness@ap-south-1
+          HARNESS_DYNAMO_ENDPOINT: http://127.0.0.1:8000
+          AWS_ACCESS_KEY_ID: local
+          AWS_SECRET_ACCESS_KEY: local
+        run: |
+          ch=test/fixtures/channel; vp="node test/fixtures/fake-vp.mjs"
+          node cli/harness.mjs store init --channel $ch
+          node cli/harness.mjs jobs add render demo --channel $ch
+          node cli/harness.mjs jobs work --once --channel $ch --vp "$vp" | grep -q '1 job(s) run'
+          node cli/harness.mjs memory add "Labels at least 80 px" --source owner --channel $ch
+          node cli/harness.mjs memory --channel $ch | grep -q active

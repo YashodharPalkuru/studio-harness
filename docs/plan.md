@@ -5,12 +5,12 @@ Phases from the harness plan of 21 Dec 2026 (owner approved; full autonomy to bu
 | # | Phase | Status |
 |---|---|---|
 | P0 | Fast-fail: core vp commands as MCP tools, trace per run, engine command lines, eval agreement check | built |
-| P1 | All agent-safe vp commands as tools, with risk levels | |
-| P2 | Shared memory: store on the cloud, lessons with source/date/expiry, memory tools | |
-| P3 | Durable jobs: resume after crash or sleep, safe retries, any machine | |
+| P1 | All agent-safe vp commands as tools, with risk levels | built: policy.ts names all 52 vp commands; `vp_run` runs read/write ones |
+| P2 | Shared memory: store on the cloud, lessons with source/date/expiry, memory tools | built: DynamoDB adapter (tested on DynamoDB Local), lessons proposed by agents, approved by the owner |
+| P3 | Durable jobs: resume after crash or sleep, safe retries, any machine | built: leases, takeover, backoff, dedupe, mac/cloud filter |
 | P4 | Eval suite and scoreboard per engine, skill and style version | |
 | P5 | Traces with tokens and cost, quote before paid media | |
-| P6 | One policy file per tool, approvals inbox | |
+| P6 | One policy file per tool, approvals inbox | built: approvals run the command once, as the owner |
 | P7 | Cloud workers from the same queue | |
 
 ## P0 facts (checked)

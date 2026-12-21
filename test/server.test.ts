@@ -88,3 +88,51 @@ test('a failing vp command is an error result, and every call is traced', async 
   const s = summarize(ev);
   assert.equal(s.calls, 2); assert.equal(s.failed, 1); assert.equal(s.byTool.qa.failed, 1);
 });
+
+test('vp_run follows the policy; jobs, approvals and memory go through the store', async () => {
+  const {MemoryDocStore} = await import('../src/store');
+  const dir = mkdtempSync(join(tmpdir(), 'harness-'));
+  cpSync(join(FIX, 'channel'), dir, {recursive: true});
+  const store = new MemoryDocStore();
+  const server = createServer({channel: dir, vp: [process.execPath, join(FIX, 'fake-vp.mjs')], store, engine: 'codex', run: 'r9'});
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'test', version: '0'});
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await client.callTool({name, arguments: args}) as {content: {text: string}[]; isError?: boolean};
+    return {text: r.content.map((c) => c.text).join(''), isError: !!r.isError};
+  };
+  assert.deepEqual(JSON.parse((await call('vp_run', {argv: ['pace', 'demo']})).text).args, ['pace', 'demo']);
+  assert.match((await call('vp_run', {argv: ['render', 'demo']})).text, /job_start/);
+  assert.match((await call('vp_run', {argv: ['publish', 'demo', '--upload']})).text, /request_approval/);
+  assert.match((await call('vp_run', {argv: ['studio']})).text, /owner/);
+  assert.match((await call('job_start', {argv: ['render', 'demo']})).text, /^Queued: job/);
+  assert.match((await call('job_start', {argv: ['render', 'demo']})).text, /^Already queued/);
+  assert.match((await call('job_status')).text, /queued\s+vp render demo/);
+  assert.equal((await call('job_start', {argv: ['voice', 'demo', '--final', '--confirm']})).isError, true);
+  assert.match((await call('request_approval', {argv: ['voice', 'demo', '--final', '--confirm'], reason: 'final voice'})).text, /approval/);
+  assert.match((await call('memory_propose', {text: 'Every shot shows the object being named', source: 'demo'})).text, /waits for the owner/);
+  assert.match((await call('memory_recall', {query: 'object'})).text, /no matching/);
+  const {listApprovals} = await import('../src/approvals');
+  const {channelInfo} = await import('../src/channel');
+  const aps = await listApprovals(store, channelInfo(dir).id, 'pending');
+  assert.deepEqual(aps.map((x) => x.kind).sort(), ['lesson', 'vp']);
+  assert.equal(aps.find((x) => x.kind === 'vp')?.engine, 'codex');
+});
+
+test('channel_lessons still returns the channel files when the store fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-'));
+  cpSync(join(FIX, 'channel'), dir, {recursive: true});
+  const broken = {put: async () => { throw new Error('throttled'); }, get: async () => { throw new Error('throttled'); }, query: async () => { throw new Error('throttled'); }, delete: async () => false};
+  const {callTool} = await import('../src/server');
+  const r = await callTool({channel: dir, vp: ['true'], store: broken}, TOOLS.find((t) => t.name === 'channel_lessons')!, {});
+  assert.equal(r.code, 0); assert.match(r.text, /Channel rules/); assert.match(r.text, /could not be read: throttled/);
+});
+
+test('a shared store needs a channel handle; a folder store path is made absolute', async () => {
+  const {openStore, absoluteStoreSpec} = await import('../src/store');
+  const dir = mkdtempSync(join(tmpdir(), 'nohandle-'));
+  await assert.rejects(openStore(dir, 'dynamo:t'), /handle/);
+  assert.equal(absoluteStoreSpec('state'), join(process.cwd(), 'state'));
+  assert.equal(absoluteStoreSpec('dynamo:t@x'), 'dynamo:t@x');
+});

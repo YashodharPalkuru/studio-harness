@@ -14,6 +14,8 @@ export type ToolDef = {
   /** The vp arguments, or a file action handled by the server. */
   vp?: (a: Record<string, any>) => string[];
   file?: 'read' | 'write' | 'lessons';
+  /** Handled by the server with the store (server.ts custom). */
+  custom?: 'vp_run' | 'job_start' | 'job_status' | 'request_approval' | 'memory_recall' | 'memory_propose';
 };
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'a video slug: lowercase letters, digits, hyphens').describe('the video slug, a folder under the channel\'s videos folder');
@@ -48,6 +50,18 @@ export const TOOLS: ToolDef[] = [
     input: {slug, file: z.string().min(1)}, file: 'read'},
   {name: 'video_write', risk: 'write', description: `Write a file in the video folder. Allowed: ${WRITABLE.join(', ')}. Never picks.json.`,
     input: {slug, file: z.enum(WRITABLE), text: z.string()}, file: 'write'},
-  {name: 'channel_lessons', risk: 'read', description: 'The channel\'s memory: CLAUDE.md, playbook/ and lessons/ as one text.',
+  {name: 'channel_lessons', risk: 'read', description: 'The channel\'s memory: CLAUDE.md, playbook/, lessons/ and the approved lessons in the shared store, as one text. Read it first.',
     input: {}, file: 'lessons'},
+  {name: 'vp_run', risk: 'write', description: 'Run any other vp command the policy lets an agent run (read or local write). Long commands must go through job_start, paid or outward ones through request_approval; the answer says which.',
+    input: {argv: z.array(z.string()).min(1).describe('the vp arguments without "vp", e.g. ["pace", "my-video"]')}, custom: 'vp_run'},
+  {name: 'job_start', risk: 'write', description: 'Queue a long vp command (render, images, sheet, draft, audit...) as a durable job. Returns its id at once; the same command already queued returns that job.',
+    input: {argv: z.array(z.string()).min(1)}, custom: 'job_start'},
+  {name: 'job_status', risk: 'read', description: 'A job\'s state and the end of its output, or the latest jobs when no id is given.',
+    input: {id: z.string().optional()}, custom: 'job_status'},
+  {name: 'request_approval', risk: 'write', description: 'Ask the owner to run a paid or outward vp command (voice --confirm, publish --upload...). Files it in the approvals inbox; then stop and tell the owner.',
+    input: {argv: z.array(z.string()).min(1), reason: z.string().min(5).describe('why, and what it costs if you know')}, custom: 'request_approval'},
+  {name: 'memory_recall', risk: 'read', description: 'Search the channel\'s approved lessons by words or tags.',
+    input: {query: z.string().optional(), tags: z.array(z.string()).optional()}, custom: 'memory_recall'},
+  {name: 'memory_propose', risk: 'write', description: 'Propose a lesson for the channel\'s memory (a rule that should hold for future videos). It counts once the owner approves it.',
+    input: {text: z.string().min(8), source: z.string().min(1).describe('the video slug or what it came from'), tags: z.array(z.string()).optional(), why: z.string().optional(), expiresDays: z.number().int().positive().optional()}, custom: 'memory_propose'},
 ];
