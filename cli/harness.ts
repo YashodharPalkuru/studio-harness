@@ -158,21 +158,23 @@ async function owner(cmd: string) {
       const sink = openSink();
       let baseline = new Map<string, string>();
       const n = await work(s, ch, {vp, cwd: channel, once, machine, log: (m) => console.log(m),
-        ...(sink ? {before: async (j) => { if (j.inputs?.length) await restore(sink, channel, j.inputs); baseline = fileState(channel); },
-          after: async (j) => (j.where === 'cloud' || machine === 'cloud' ? {outputs: await collectOutputs(sink, channel, ch, j.id, baseline)} : {})} : {})});
+        // Only a cloud worker (fresh checkout) restores a job's snapshot and sends outputs back; a local worker
+        // already has the files, and restoring there would overwrite edits made after the job was queued.
+        ...(sink && machine === 'cloud' ? {before: async (j) => { if (j.inputs) await restore(sink, channel, j.inputs, {clean: true}); baseline = fileState(channel); },
+          after: async (j) => ({outputs: await collectOutputs(sink, channel, ch, j.id, baseline)})} : {})});
       console.log(`${n} job(s) run`); return;
     }
     if (sub === 'add') {
       const {job, existing} = await enqueue(s, ch, args, {by: 'owner', ...cloudOptions(channel, args, whereFlag as 'any' | 'mac' | 'cloud' | undefined)});
-      console.log(`${existing ? 'already queued' : 'queued'} ${job.id}${job.inputs?.length ? ` with ${job.inputs.length} input files` : ''}`); return;
+      console.log(`${existing ? 'already queued' : 'queued'} ${job.id}${job.inputs ? ` with ${job.inputs.files} input files` : ''}`); return;
     }
     if (sub === 'fetch') {
       const j = await getJob(s, ch, args[0] ?? die('jobs fetch <id>')), sink = openSink();
       if (!j) die(`no job ${args[0]}`);
       if (!sink) die('HARNESS_BLOBS is not set: where the outputs are');
-      if (!j!.outputs?.length) { console.log(`job ${j!.id} (${j!.status}) has no outputs`); return; }
+      if (!j!.outputs?.files) { console.log(`job ${j!.id} (${j!.status}) has no outputs`); return; }
       await restore(sink!, channel, j!.outputs!);
-      console.log(`fetched ${j!.outputs!.length} files (${(j!.outputs!.reduce((a, f) => a + f.bytes, 0) / 1e6).toFixed(1)} MB)`); return;
+      console.log(`fetched ${j!.outputs!.files} files (${(j!.outputs!.bytes / 1e6).toFixed(1)} MB)`); return;
     }
     if (sub === 'cancel') { const j = await cancelJob(s, ch, args[0] ?? die('jobs cancel <id>')); console.log(j ? `${j.id} ${j.status}` : 'no such job'); return; }
     const js = (await listJobs(s, ch)).filter((j) => all || j.status === 'queued' || j.status === 'running');

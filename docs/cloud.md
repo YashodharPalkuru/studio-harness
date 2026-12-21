@@ -20,7 +20,15 @@ Fargate task (harness worker image)
 Mac: harness jobs fetch <job>      (outputs back into the channel folder)
 ```
 
-Never uploaded: `.git`, `node_modules`, `.harness`, `.agents`, `.env`. Outputs are capped at 4 GiB per job.
+Never uploaded: `.git`, `node_modules`, `.harness`, `.agents`, `.env*`, `.npmrc`, keys (`*.pem`, `id_rsa*`...).
+Outputs are capped at 4 GiB per job. Files stream; the job record holds only a manifest key and totals.
+
+- Cloud jobs go only to workers started with `--machine cloud` (fresh checkout). A Mac worker never restores a
+  snapshot over the live channel.
+- The worker empties each input folder before restoring it, so files deleted on the Mac stay deleted.
+- A draining worker waits out a failed job's retry delay (up to 10 min) before it exits.
+- The same command already queued for another machine is refused: cancel it first.
+- A cloud job must name a video folder, or it is refused.
 
 ## Cost (Mumbai, ap-south-1, on-demand, AWS price list of 10 Dec 2026, ₹92/USD)
 

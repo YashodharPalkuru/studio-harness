@@ -87,7 +87,10 @@ export const cloudOptions = (channel: string, argv: string[], where?: 'any' | 'm
   const sink = openSink();
   if (!sink) throw new Error('cloud jobs need HARNESS_BLOBS (where their files travel); queue it without where, or ask the owner to set it up');
   const info = channelInfo(channel);
-  const dirs = argv.filter((x) => /^[a-z0-9][a-z0-9-]*$/.test(x) && existsSync(join(info.videos, x))).map((x) => relative(channel, join(info.videos, x)));
+  // any word of the command (or the value of --flag=value) that names a folder under videos/
+  const names = argv.map((x) => (x.startsWith('-') && x.includes('=') ? x.slice(x.indexOf('=') + 1) : x)).filter((x) => x && !x.startsWith('-') && !/[\\/]|^\.\.?$/.test(x));
+  const dirs = [...new Set(names.filter((x) => existsSync(join(info.videos, x)) && statSync(join(info.videos, x)).isDirectory()))].map((x) => relative(channel, join(info.videos, x)));
+  if (!dirs.length) throw new Error(`vp ${argv.join(' ')} names no video folder under ${relative(channel, info.videos) || '.'}: a cloud worker would run it without your files. Name the video, or queue it without where.`);
   return {where, prepare: async (id: string) => ({inputs: await snapshotInputs(sink, channel, info.id, id, dirs)})};
 };
 
