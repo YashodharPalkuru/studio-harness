@@ -2,11 +2,11 @@
 import {spawn} from 'node:child_process';
 
 export type VpResult = {code: number | null; out: string; ms: number};
-export type VpOptions = {vp: string[]; cwd: string; agentRun: boolean; timeoutMs?: number; onLine?: (line: string) => void; signal?: AbortSignal};
+export type VpOptions = {vp: string[]; cwd: string; agentRun: boolean; timeoutMs?: number; onLine?: (line: string) => void; signal?: AbortSignal; env?: Record<string, string>};
 
 export const runVp = (args: string[], o: VpOptions): Promise<VpResult> => new Promise((done) => {
   const [bin, ...pre] = o.vp, t0 = Date.now();
-  const env = {...process.env};
+  const env = {...process.env, ...o.env};
   if (o.agentRun) env.VP_AGENT_RUN = '1'; else delete env.VP_AGENT_RUN;
   const child = spawn(bin, [...pre, ...args], {cwd: o.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], signal: o.signal});
   let out = '', partial = '';

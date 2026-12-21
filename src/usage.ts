@@ -77,15 +77,15 @@ export class UsageParser {
 export const parseUsage = (stdout: string, engine: EngineId): Usage => { const p = new UsageParser(engine); p.write(stdout); return p.end(); };
 
 /**
- * A model's price: exact name, then a whole-name pattern, then the longest name prefix (vp agents --json gives its
- * table as regex sources, matched end to end so `gpt-6.2-sol` never prices `gpt-6.2-sol-mini`).
+ * A model's price: exact name, then the longest name prefix, then `re:<source>` keys (vp's table) tested the way vp
+ * tests them, unanchored, first match in vp's order, so the harness and vp's ledger price a model the same.
  */
 export const priceFor = (model: string, prices: Prices) => {
   if (prices[model]) return prices[model];
-  const whole = Object.entries(prices).find(([k]) => { try { return new RegExp(`^(?:${k})$`).test(model); } catch { return false; } });
-  if (whole) return whole[1];
-  const pre = Object.keys(prices).filter((k) => model.startsWith(k)).sort((a, b) => b.length - a.length)[0];
-  return pre ? prices[pre] : undefined;
+  const plain = Object.keys(prices).filter((k) => !k.startsWith('re:'));
+  const pre = plain.filter((k) => model.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  if (pre) return prices[pre];
+  return Object.entries(prices).find(([k]) => { if (!k.startsWith('re:')) return false; try { return new RegExp(k.slice(3)).test(model); } catch { return false; } })?.[1];
 };
 
 /** USD for a run: the engine's own figure when it gives one, else tokens x the price table, else undefined (unpriced). */

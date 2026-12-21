@@ -42,10 +42,10 @@ test('streamed in odd chunks it gives the same totals', () => {
 });
 test('junk lines are ignored', () => { assert.equal(parseUsage('hello\n{bad json\n', 'codex').turns, 0); });
 
-test('prices: patterns match whole names; the owner table wins over vp\'s', () => {
-  const vpT = {'gpt-6(\\.\\d)?-sol': {input: 2, output: 10}, 'gpt-6': {input: 9, output: 9}}, own = {'gpt-6-m': {input: 1, output: 1}};
-  assert.equal(priceFor('gpt-6.2-sol-mini', {'gpt-6(\\.\\d)?-sol': {input: 2, output: 10}}), undefined);
-  assert.equal(priceFor('gpt-6.2-sol', vpT)?.input, 2);
+test('prices: vp patterns match as vp does; the owner table wins over vp\'s', () => {
+  const vpT = {'re:gpt-6(\\.\\d)?-sol': {input: 2, output: 10}, 're:gpt-6': {input: 9, output: 9}}, own = {'gpt-6-m': {input: 1, output: 1}};
+  assert.equal(priceFor('gpt-6.2-sol-2026-12-01', vpT)?.input, 2, 'vp\'s patterns match the way vp matches them');
+  assert.equal(priceFor('gpt-6.2-sol', vpT)?.input, 2, 'first match in vp\'s order');
   const u = {input: 1e6, output: 0, cached: 0, turns: 1} as never;
   assert.equal(priceUsage(u, [own, vpT], 'gpt-6-mini'), 1);
 });
@@ -56,4 +56,14 @@ test('codex default model: top-level key only, either quote style', async () => 
   const d = mkdtempSync(join(tmpdir(), 'codex-'));
   writeFileSync(join(d, 'config.toml'), '[profiles.fast]\nmodel = "gpt-6-mini"\n'); assert.equal(codexDefaultModel(d), undefined);
   writeFileSync(join(d, 'config.toml'), "model = 'gpt-6.2-sol'\n[x]\nmodel = \"y\"\n"); assert.equal(codexDefaultModel(d), 'gpt-6.2-sol');
+});
+
+test('codex default model: a chosen profile\'s model wins', async () => {
+  const {mkdtempSync, writeFileSync} = await import('node:fs'), {tmpdir} = await import('node:os'), {join} = await import('node:path');
+  const {codexDefaultModel} = await import('../src/runner');
+  const d = mkdtempSync(join(tmpdir(), 'codex-'));
+  writeFileSync(join(d, 'config.toml'), 'model = "gpt-6.2-sol"\nprofile = "deep"\n\n[profiles.deep]\nmodel = "gpt-6.3-astra"\n');
+  assert.equal(codexDefaultModel(d), 'gpt-6.3-astra');
+  writeFileSync(join(d, 'config.toml'), 'model = "gpt-6.2-sol"\nprofile = "nomodel"\n[profiles.nomodel]\nx = 1\n');
+  assert.equal(codexDefaultModel(d), 'gpt-6.2-sol');
 });

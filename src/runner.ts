@@ -20,7 +20,10 @@ export const newRunId = () => `${new Date().toISOString().replace(/[-:]/g, '').r
 /** Optional USD prices per million tokens for engines that report no cost: <channel>/.harness/prices.json. */
 export const loadPrices = (channel: string): Prices => { try { return JSON.parse(readFileSync(join(channel, '.harness', 'prices.json'), 'utf8')) as Prices; } catch { return {}; } };
 
-/** vp's own API price table for non-Claude models (`vp agents --json`), so Codex and agy runs get an API-equivalent cost. */
+/**
+ * vp's own API price table for non-Claude models (`vp agents --json`), so Codex and agy runs get an API-equivalent
+ * cost. Its keys are regex sources, kept as `re:<source>` and matched the way vp matches them (usage.ts priceFor).
+ */
 const vpPriceCache = new Map<string, Prices>();
 export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
   const k = vp.join(' ');
@@ -29,7 +32,7 @@ export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
   const r = await runVp(['agents', '--json'], {vp, cwd, agentRun: true, timeoutMs: 30_000});
   try {
     const j = JSON.parse(r.out.slice(r.out.indexOf('{'))) as {prices?: {model: string; input: number; cachedInput?: number; output: number}[]};
-    for (const p of j.prices ?? []) out[p.model] = {input: p.input, output: p.output, ...(p.cachedInput !== undefined ? {cached: p.cachedInput} : {})};
+    for (const p of j.prices ?? []) out[`re:${p.model}`] = {input: p.input, output: p.output, ...(p.cachedInput !== undefined ? {cached: p.cachedInput} : {})};
     if (r.code === 0) vpPriceCache.set(k, out); // a failed lookup is tried again on the next run
   } catch { /* vp failed or is too old for --json: this run stays unpriced */ }
   return out;
@@ -37,11 +40,17 @@ export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
 
 /** The model Codex uses when none is named: `model = "..."` in $CODEX_HOME/config.toml (default ~/.codex). */
 export const codexDefaultModel = (home = process.env.CODEX_HOME ?? join(homedir(), '.codex')): string | undefined => {
-  try {
-    const top = readFileSync(join(home, 'config.toml'), 'utf8').split(/^\s*\[/m)[0]; // keys before the first [table]
-    const m = /^\s*model\s*=\s*(?:"([^"]+)"|'([^']+)')/m.exec(top);
-    return m ? m[1] ?? m[2] : undefined;
-  } catch { return undefined; }
+  let text: string;
+  try { text = readFileSync(join(home, 'config.toml'), 'utf8'); } catch { return undefined; }
+  const str = (body: string, key: string) => { const m = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`, 'm').exec(body); return m ? m[1] ?? m[2] : undefined; };
+  const tables = text.split(/^\s*(?=\[)/m), top = /^\s*\[/.test(text) ? '' : tables[0]; // split drops an empty first part
+  const profile = str(top, 'profile');
+  if (profile) { // a chosen profile's model wins; a profile with no model of its own falls back to the top-level one
+    const esc = profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const t = tables.find((x) => new RegExp(`^\\[profiles\\.(?:"${esc}"|${esc})\\]`).test(x.trim()));
+    return (t && str(t.replace(/^[^\n]*\n/, ''), 'model')) ?? str(top, 'model');
+  }
+  return str(top, 'model');
 };
 
 export type StepRun = {run: string; ok: boolean; code: number; ms: number; usage: Usage; usd?: number; model?: string; trace: string; dir: string};
@@ -51,7 +60,11 @@ export type StepOptions = {engine: EngineId; step: StepId; slug: string; channel
   /** For tests: the engine binary to start in place of the real one. */
   binOverride?: string[];
   /** The store the run's tools write to (bench runs get their own, so they never reach the owner's inboxes). */
-  storeSpec?: string};
+  storeSpec?: string;
+  /** Extra environment for the engine and its tools (bench: VOICE_LEDGER inside the run's channel copy). */
+  env?: Record<string, string>;
+  /** Where the run's trace folder goes (default <channel>/.harness/runs), and whose prices.json applies (default channel). */
+  runsDir?: string; pricesFrom?: string};
 
 /** Write files into the channel for the run's length, one holder at a time (a lock file), and take them away after. */
 const holdWorkspaceFiles = async (channel: string, files: Record<string, string>): Promise<() => void> => {
@@ -79,12 +92,12 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
 };
 
 export const runStep = async (o: StepOptions): Promise<StepRun> => {
-  const run = newRunId(), dir = join(o.channel, '.harness', 'runs', run);
+  const run = newRunId(), dir = join(o.runsDir ?? join(o.channel, '.harness', 'runs'), run);
   mkdirSync(dir, {recursive: true});
   const traceFile = join(dir, 'trace.jsonl'), trace = new Trace(traceFile, run);
   const store = o.storeSpec ? absoluteStoreSpec(o.storeSpec) : absoluteStoreSpec();
   const mcp = {command: process.execPath, args: [HARNESS_CLI, 'serve'],
-    env: {HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
+    env: {...o.env, HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
   const call = engineCall(o.engine, mcp, stepPrompt(o.step, o.slug), dir, o.model);
   writeFiles(call);
   // agy reads MCP servers only from <workspace>/.agents/mcp_config.json: one agy run per channel at a time holds it
@@ -92,7 +105,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   trace.write({t: 'run-start', engine: o.engine, step: o.step, slug: o.slug});
   const t0 = Date.now();
   const [bin, ...pre] = o.binOverride ?? [call.bin];
-  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...call.env, VP_AGENT_RUN: '1'}});
+  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...o.env, ...call.env, VP_AGENT_RUN: '1'}});
   const parser = new UsageParser(o.engine);
   child.stdout.on('data', (b: Buffer) => { const s = b.toString(); o.onOut?.(s); parser.write(s); });
   let timedOut = false, kill: NodeJS.Timeout | undefined;
@@ -101,11 +114,12 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   clearTimeout(timer); if (kill) clearTimeout(kill);
   release?.();
   if (timedOut) parser.u.error = `timed out after ${Math.round((o.timeoutMs ?? 3600_000) / 60_000)} min`;
+  const ms = Date.now() - t0; // the engine's time, before any price lookup
   const u = parser.end(), model = u.model ?? o.model ?? (o.engine === 'codex' ? codexDefaultModel() : undefined);
   const vp = (o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean);
-  const prices = [loadPrices(o.channel), u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}];
+  const prices = [loadPrices(o.pricesFrom ?? o.channel), u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}];
   const usd = priceUsage(u, prices, model);
-  const ok = code === 0 && !u.error, ms = Date.now() - t0;
+  const ok = code === 0 && !u.error;
   trace.write({t: 'run-end', ok, ms, note: u.error ?? `exit ${code}`,
     usage: {...(u.session ? {session: u.session} : {}), ...(model ? {model} : {}), input: u.input, output: u.output, cached: u.cached, turns: u.turns, ...(usd !== undefined ? {usd} : {})}});
   return {run, ok, code, ms, usage: u, ...(usd !== undefined ? {usd} : {}), ...(model ? {model} : {}), trace: traceFile, dir};

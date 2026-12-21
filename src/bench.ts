@@ -15,7 +15,7 @@
  */
 import {cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {join, relative} from 'node:path';
+import {isAbsolute, join, relative} from 'node:path';
 import {parseDocument} from 'yaml';
 import {z} from 'zod';
 import {channelInfo} from './channel';
@@ -74,8 +74,9 @@ export const helperRef = (engine: EngineId, model?: string) => (engine === 'clau
 export const benchChannel = (src: string, dest: string, o: {engine: EngineId; model?: string; slug: string; from: string; keep: string[]}) => {
   const info = channelInfo(src), doc = parseDocument(readFileSync(join(src, 'channel.yaml'), 'utf8'));
   const first = (p: string) => p.split(/[\\/]/)[0];
-  const ledger = String(doc.getIn(['paths', 'ledger']) ?? 'ledger/voice-credits.jsonl');
-  const skip = new Set([first(relative(src, info.videos)), first(ledger), 'out', '.harness', '.git', '.agents', 'node_modules']);
+  const ledger = String(doc.getIn(['paths', 'ledger']) ?? 'ledger/voice-credits.jsonl'), outDir = String(doc.getIn(['paths', 'out']) ?? 'out');
+  if (isAbsolute(ledger) || ledger.split(/[\\/]/).includes('..')) throw new Error(`paths.ledger "${ledger}" is outside the channel: a bench copy could not keep its own ledger`);
+  const skip = new Set([first(relative(src, info.videos)), first(ledger), first(outDir), '.harness', '.git', '.agents', 'node_modules']);
   rmSync(dest, {recursive: true, force: true}); mkdirSync(dest, {recursive: true});
   for (const e of readdirSync(src)) if (!skip.has(e)) cpSync(join(src, e), join(dest, e), {recursive: true});
   if (existsSync(join(src, 'node_modules'))) symlinkSync(join(src, 'node_modules'), join(dest, 'node_modules'), 'dir');
@@ -85,12 +86,13 @@ export const benchChannel = (src: string, dest: string, o: {engine: EngineId; mo
   const dir = join(channelInfo(dest).videos, o.slug), from = join(info.videos, o.from);
   mkdirSync(dir, {recursive: true});
   for (const f of o.keep) if (existsSync(join(from, f))) cpSync(join(from, f), join(dir, f), {recursive: true});
-  return dest;
+  // vp reads VOICE_LEDGER before paths.ledger: point it inside the copy so helpers never write the owner's ledger
+  return {dir: dest, video: dir, env: {VOICE_LEDGER: join(dest, ledger)}};
 };
 
 /** API-equivalent USD in a channel's vp ledger (helpers and critic are vp's own agent runs). */
-const ledgerUsd = async (vp: string[], channel: string): Promise<number | undefined> => {
-  const r = await runVp(['ledger', '--all', '--json'], {vp, cwd: channel, agentRun: true, timeoutMs: 60_000});
+const ledgerUsd = async (vp: string[], channel: string, env: Record<string, string>): Promise<number | undefined> => {
+  const r = await runVp(['ledger', '--all', '--json'], {vp, cwd: channel, env, agentRun: true, timeoutMs: 60_000});
   try { const t = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as {total: {usd: number; claudeUsd: number}}).total; return t.usd + t.claudeUsd; } catch { return undefined; }
 };
 
@@ -110,18 +112,23 @@ export const runBench = async (o: BenchOptions): Promise<Score[]> => {
   const storeSpec = join(o.channel, '.harness', 'bench', batch, 'store');
   for (const t of o.suite.topics) for (const engine of o.suite.engines) {
     const slug = `bench-${o.suite.name}-${t.slug}-${engine}`, model = o.suite.models[engine];
-    const copy = benchChannel(o.channel, join(o.channel, '.harness', 'bench', batch, `${engine}-${t.slug}`), {engine, model, slug, from: t.from ?? t.slug, keep: o.suite.keep});
+    const home = join(o.channel, '.harness', 'bench', batch);
+    const {dir: copy, video, env} = benchChannel(o.channel, join(home, `${engine}-${t.slug}`), {engine, model, slug, from: t.from ?? t.slug, keep: o.suite.keep});
     log(`${engine} ${o.suite.step} ${t.slug} (helpers on ${helperRef(engine, model)})…`);
-    const r = await run({engine, step: o.suite.step as StepId, slug, channel: copy, model, vp: o.vp.join(' '), storeSpec});
-    const helperUsd = await ledgerUsd(o.vp, copy);
+    const r = await run({engine, step: o.suite.step as StepId, slug, channel: copy, model, vp: o.vp.join(' '), storeSpec, env,
+      runsDir: join(o.channel, '.harness', 'runs'), pricesFrom: o.channel});
+    const helperUsd = await ledgerUsd(o.vp, copy, env);
     let score: number | undefined, note: string | undefined, criticUsd: number | undefined;
     if (r.ok) {
-      const sr = await runVp(o.suite.scorer.vp.map((a) => a.replaceAll('{slug}', slug)), {vp: o.vp, cwd: copy, agentRun: true, timeoutMs: 20 * 60_000});
+      const sr = await runVp(o.suite.scorer.vp.map((a) => a.replaceAll('{slug}', slug)), {vp: o.vp, cwd: copy, env, agentRun: true, timeoutMs: 20 * 60_000});
       score = sr.code === 0 ? parseScore(sr.out, o.suite.scorer.pattern) : undefined;
       if (score === undefined) note = `scorer gave no score (exit ${sr.code}): ${sr.out.trim().slice(-300)}`;
-      const all = await ledgerUsd(o.vp, copy);
+      const all = await ledgerUsd(o.vp, copy, env);
       if (all !== undefined && helperUsd !== undefined) criticUsd = all - helperUsd;
     } else note = r.usage.error ?? `engine exit ${r.code}`;
+    // keep what the engine made (for review), drop the rest of the copy so batches don't pile up channel copies
+    cpSync(video, join(home, 'videos', slug), {recursive: true});
+    rmSync(copy, {recursive: true, force: true});
     const s: Score = {id: newId(), batch, suite: o.suite.name, step: o.suite.step, engine, ...(r.model ? {model: r.model} : {}), slug: t.slug, at: new Date().toISOString(),
       ok: r.ok, ...(score !== undefined ? {score} : {}), ...(r.usd !== undefined ? {usd: r.usd} : {}), ...(helperUsd ? {helperUsd} : {}), ...(criticUsd ? {criticUsd} : {}), ms: r.ms, tokens: r.usage.input + r.usage.output, run: r.run,
       ...(platform ? {platform} : {}), ...(note ? {note} : {})};

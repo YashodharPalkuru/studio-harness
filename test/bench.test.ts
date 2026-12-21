@@ -45,12 +45,18 @@ test('bench: fresh copies per engine, scored, stored; scoreboard and the drop ga
     const y = readFileSync(join(o.channel, 'channel.yaml'), 'utf8');
     assert.match(y, new RegExp(`research: ${o.engine === 'claude' ? 'default' : o.engine}`), 'research helper runs on the engine under test');
     assert.match(y, /handle: "?@fixture-channel/, 'the rest of channel.yaml is kept');
+    assert.ok(o.env?.VOICE_LEDGER?.startsWith(o.channel), 'helpers write the copy\'s ledger, never the owner\'s');
+    assert.equal(o.runsDir, join(dir, '.harness', 'runs'), 'traces land in the owner\'s run list');
+    const {writeFileSync} = await import('node:fs'); writeFileSync(join(channelInfo(o.channel).videos, o.slug, 'facts.md'), 'made by the engine');
     return {run: `r-${o.engine}`, ok: true, code: 0, ms: 1000, usage: {input: 10, output: 5, cached: 0, turns: 1}, usd: 0.02, trace: '', dir: ''};
   };
   process.env.FAKE_VP_SCORES = JSON.stringify({claude: 8, codex: 6});
   let first;
   try { first = await runBench({store, channel: dir, vp: VP, suite, run: fakeRun}); } finally { delete process.env.FAKE_VP_SCORES; }
   assert.deepEqual(first.map((s) => [s.engine, s.score, s.slug]), [['claude', 8, 'demo'], ['codex', 6, 'demo']]);
+  const home = join(dir, '.harness', 'bench', first[0].batch);
+  assert.equal(readFileSync(join(home, 'videos', 'bench-shots-basic-demo-codex', 'facts.md'), 'utf8'), 'made by the engine', 'the engine\'s output is kept');
+  assert.equal(existsSync(join(home, 'codex-demo')), false, 'the channel copy is removed after scoring');
   const ch = channelInfo(dir).id;
   assert.equal((await listScores(store, ch, 'shots-basic')).length, 2);
   const rows = scoreboard(await listScores(store, ch));
