@@ -119,3 +119,20 @@ test('vp_run follows the policy; jobs, approvals and memory go through the store
   assert.deepEqual(aps.map((x) => x.kind).sort(), ['lesson', 'vp']);
   assert.equal(aps.find((x) => x.kind === 'vp')?.engine, 'codex');
 });
+
+test('channel_lessons still returns the channel files when the store fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-'));
+  cpSync(join(FIX, 'channel'), dir, {recursive: true});
+  const broken = {put: async () => { throw new Error('throttled'); }, get: async () => { throw new Error('throttled'); }, query: async () => { throw new Error('throttled'); }, delete: async () => false};
+  const {callTool} = await import('../src/server');
+  const r = await callTool({channel: dir, vp: ['true'], store: broken}, TOOLS.find((t) => t.name === 'channel_lessons')!, {});
+  assert.equal(r.code, 0); assert.match(r.text, /Channel rules/); assert.match(r.text, /could not be read: throttled/);
+});
+
+test('a shared store needs a channel handle; a folder store path is made absolute', async () => {
+  const {openStore, absoluteStoreSpec} = await import('../src/store');
+  const dir = mkdtempSync(join(tmpdir(), 'nohandle-'));
+  await assert.rejects(openStore(dir, 'dynamo:t'), /handle/);
+  assert.equal(absoluteStoreSpec('state'), join(process.cwd(), 'state'));
+  assert.equal(absoluteStoreSpec('dynamo:t@x'), 'dynamo:t@x');
+});

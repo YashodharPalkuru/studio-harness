@@ -5,7 +5,8 @@
  * tests) and DynamoDB (store-dynamo.ts, any machine).
  */
 import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
+import {channelInfo} from './channel';
 
 export type Item = {pk: string; sk: string; _v: number; [k: string]: unknown};
 export type ItemInput = {pk: string; sk: string; [k: string]: unknown};
@@ -98,13 +99,17 @@ export class MemoryDocStore implements DocStore {
 
 /** HARNESS_STORE: "dynamo:<table>[@region]" for the shared store, else a folder (default <channel>/.harness/store). */
 export const openStore = async (channel: string, spec = process.env.HARNESS_STORE): Promise<DocStore> => {
-  if (spec?.startsWith('dynamo:')) {
-    const [table, region] = spec.slice(7).split('@');
+  if (isShared(spec)) {
+    if (!channelInfo(channel).handle) throw new Error(`${channel}: a shared store needs the channel's handle in channel.yaml, so channels never share keys`);
+    const [table, region] = spec!.slice(7).split('@');
     const {DynamoDocStore} = await import('./store-dynamo');
     return new DynamoDocStore(table, {region, endpoint: process.env.HARNESS_DYNAMO_ENDPOINT});
   }
-  return new LocalDocStore(spec || join(channel, '.harness', 'store'));
+  return new LocalDocStore(resolve(spec || join(channel, '.harness', 'store')));
 };
+export const isShared = (spec = process.env.HARNESS_STORE) => !!spec?.startsWith('dynamo:');
+/** HARNESS_STORE made safe to hand to a process that runs in another folder. */
+export const absoluteStoreSpec = (spec = process.env.HARNESS_STORE) => (!spec || isShared(spec) ? spec : resolve(spec));
 
 /** Sortable, unique ids: time first, so sk order is creation order. */
 export const newId = () => `${Date.now().toString(36).padStart(9, '0')}${Math.random().toString(36).slice(2, 7)}`;

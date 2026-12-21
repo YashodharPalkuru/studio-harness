@@ -104,3 +104,32 @@ test('memory: proposed lessons do not count until active; recall ranks, filters 
   assert.equal((await recall(s, 'c', {query: 'numbers'}, Date.now() + 2 * 864e5)).length, 1, 'expired lessons drop out');
   assert.equal((await listLessons(s, 'c')).length, 3);
 });
+
+test('review fixes: lessons are filed once and a declined one stays declined', async () => {
+  const s = new MemoryDocStore();
+  const l = await addLesson(s, 'c', {text: 'Every shot shows the named object', source: 'demo', by: 'codex'});
+  const a1 = await requestApproval(s, 'c', {kind: 'lesson', lessonId: l.id, reason: 'x'});
+  assert.equal((await requestApproval(s, 'c', {kind: 'lesson', lessonId: l.id, reason: 'x'})).id, a1.id);
+  await denyApproval(s, 'c', a1.id, 'no', async (id) => { await setLessonStatus(s, 'c', id, 'retired'); });
+  assert.equal((await addLesson(s, 'c', {text: 'every shot shows the named object.', source: 'demo', by: 'codex'})).status, 'retired');
+});
+
+test('review fixes: a failed approval can be retried on purpose or closed; a hung job times out', async () => {
+  const s = new MemoryDocStore(), dir = chan();
+  process.env.FAKE_VP_FAIL = 'publish';
+  const a = await requestApproval(s, 'c', {kind: 'vp', argv: ['publish', 'demo', '--upload'], reason: 'upload'});
+  try { assert.equal((await approve(s, 'c', a.id, {vp: VP, cwd: dir})).status, 'failed'); } finally { delete process.env.FAKE_VP_FAIL; }
+  await assert.rejects(approve(s, 'c', a.id, {vp: VP, cwd: dir}), /already failed/);
+  assert.equal((await approve(s, 'c', a.id, {vp: VP, cwd: dir, again: true})).status, 'done');
+  const b = await requestApproval(s, 'c', {kind: 'lesson', lessonId: 'gone', reason: 'x'});
+  assert.equal((await approve(s, 'c', b.id, {vp: VP, cwd: dir, onLesson: async () => { throw new Error('no lesson gone'); }})).status, 'failed');
+  assert.equal((await denyApproval(s, 'c', b.id)).status, 'denied');
+
+  process.env.FAKE_VP_SLEEP = '5000';
+  try {
+    const {job} = await enqueue(s, 'c', ['render', 'slow'], {maxAttempts: 1, timeoutMs: 300});
+    await work(s, 'c', {vp: VP, cwd: dir, once: true});
+    const j = await getJob(s, 'c', job.id);
+    assert.equal(j?.status, 'failed'); assert.ok((j?.ms ?? 9999) < 3000);
+  } finally { delete process.env.FAKE_VP_SLEEP; }
+});

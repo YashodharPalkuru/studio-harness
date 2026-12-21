@@ -19,11 +19,10 @@ export const requestApproval = async (s: DocStore, channel: string, a: {kind: Ap
   if (a.kind === 'vp' && !a.argv?.length) throw new Error('a vp approval needs the command');
   const risk = a.kind === 'vp' ? classify(a.argv!).risk : 'memory';
   if (a.kind === 'vp' && risk === 'owner') throw new Error(`vp ${a.argv![0]} is the owner's own setup: ask the owner in words instead`);
-  // the same command already waiting: return that one, don't file it twice
-  if (a.kind === 'vp') {
-    const same = (await listApprovals(s, channel, 'pending')).find((x) => x.kind === 'vp' && JSON.stringify(x.argv) === JSON.stringify(a.argv));
-    if (same) return same;
-  }
+  // the same command or lesson already waiting: return that one, don't file it twice
+  const same = (await listApprovals(s, channel, 'pending')).find((x) => x.kind === a.kind &&
+    (a.kind === 'vp' ? JSON.stringify(x.argv) === JSON.stringify(a.argv) : x.lessonId === a.lessonId));
+  if (same) return same;
   const ap: Approval = {id: newId(), kind: a.kind, status: 'pending', at: new Date().toISOString(), reason: a.reason, risk,
     ...(a.argv ? {argv: a.argv} : {}), ...(a.lessonId ? {lessonId: a.lessonId} : {}), ...(a.run ? {run: a.run} : {}), ...(a.engine ? {engine: a.engine} : {})};
   await s.put({pk: pk(channel), sk: ap.id, ...ap}, {ifVersion: 0});
@@ -47,17 +46,29 @@ const decide = async (s: DocStore, channel: string, id: string, from: ApprovalSt
   return of(r);
 };
 
-export const denyApproval = (s: DocStore, channel: string, id: string, note?: string) =>
-  decide(s, channel, id, ['pending'], {status: 'denied', decidedAt: new Date().toISOString(), ...(note ? {note} : {})});
+/** An approval still 'approved' after this long lost its run (the process died): the owner may deny or retry it. */
+export const STALE_MS = 3 * 3600_000;
+
+/** Deny a waiting approval, or close one whose run failed or was lost. onLesson retires a denied lesson. */
+export const denyApproval = async (s: DocStore, channel: string, id: string, note?: string, onLesson?: (lessonId: string) => Promise<void>) => {
+  const cur = await getApproval(s, channel, id);
+  const from: ApprovalStatus[] = ['pending', 'failed', ...(cur?.status === 'approved' && Date.now() - Date.parse(cur.decidedAt ?? cur.at) > STALE_MS ? ['approved' as const] : [])];
+  const a = await decide(s, channel, id, from, {status: 'denied', decidedAt: new Date().toISOString(), ...(note ? {note} : {})});
+  if (a.kind === 'lesson' && a.lessonId) await onLesson?.(a.lessonId);
+  return a;
+};
 
 /**
  * Approve. For a vp command, run it now as the owner and record the outcome; claiming it first (pending -> approved)
  * makes sure two clicks never run a paid command twice. For a lesson, onLesson activates it.
  */
-export const approve = async (s: DocStore, channel: string, id: string, o: {vp: string[]; cwd: string; onLesson?: (lessonId: string) => Promise<void>}): Promise<Approval> => {
-  const a = await decide(s, channel, id, ['pending'], {status: 'approved', decidedAt: new Date().toISOString()});
-  if (a.kind === 'lesson') { await o.onLesson?.(a.lessonId!); return decide(s, channel, id, ['approved'], {status: 'done'}); }
+export const approve = async (s: DocStore, channel: string, id: string, o: {vp: string[]; cwd: string; onLesson?: (lessonId: string) => Promise<void>; again?: boolean; timeoutMs?: number}): Promise<Approval> => {
+  const a = await decide(s, channel, id, o.again ? ['failed'] : ['pending'], {status: 'approved', decidedAt: new Date().toISOString()});
+  if (a.kind === 'lesson') {
+    try { await o.onLesson?.(a.lessonId!); } catch (e) { return decide(s, channel, id, ['approved'], {status: 'failed', note: (e as Error).message}); }
+    return decide(s, channel, id, ['approved'], {status: 'done'});
+  }
   let r: VpResult;
-  try { r = await runVp(a.argv!, {vp: o.vp, cwd: o.cwd, agentRun: false}); } catch (e) { r = {code: null, out: (e as Error).message, ms: 0}; }
+  try { r = await runVp(a.argv!, {vp: o.vp, cwd: o.cwd, agentRun: false, timeoutMs: o.timeoutMs ?? 2 * 3600_000}); } catch (e) { r = {code: null, out: (e as Error).message, ms: 0}; }
   return decide(s, channel, id, ['approved'], {status: r.code === 0 ? 'done' : 'failed', result: {code: r.code, tail: r.out.slice(-4000), ms: r.ms}});
 };

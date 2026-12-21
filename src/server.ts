@@ -62,7 +62,9 @@ const lessons = (channel: string): string => {
 
 const fileTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
   if (t.file === 'lessons') {
-    const store = o.store ? formatLessons(await recall(o.store, channelInfo(o.channel).id, {limit: 50})) : '';
+    let store = '';
+    try { store = o.store ? formatLessons(await recall(o.store, channelInfo(o.channel).id, {limit: 50})) : ''; }
+    catch (e) { store = `(the shared store could not be read: ${(e as Error).message}; only the channel's files are above)`; }
     return {text: `${lessons(o.channel)}${store ? `\n\n## Approved lessons (shared store)\n${store}` : ''}`, code: 0};
   }
   const vdir = join(videosDir(o.channel), a.slug);
@@ -109,7 +111,8 @@ const custom = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Pro
   }
   if (t.custom === 'memory_propose') {
     const l = await addLesson(s, ch, {text: a.text, source: a.source, by: o.engine ?? 'agent', tags: a.tags, why: a.why, expiresDays: a.expiresDays});
-    if (l.status !== 'proposed') return ok(`Already in memory as lesson ${l.id} (${l.status}).`);
+    if (l.status === 'retired') return ok(`The owner already retired or declined this lesson (${l.id}); don't propose it again.`);
+    if (l.status === 'active') return ok(`Already in memory as lesson ${l.id}.`);
     const ap = await requestApproval(s, ch, {kind: 'lesson', lessonId: l.id, reason: `New lesson: ${l.text}`, run: o.run, engine: o.engine});
     return ok(`Proposed lesson ${l.id}; it waits for the owner as approval ${ap.id}.`);
   }

@@ -18,8 +18,8 @@ export const addLesson = async (s: DocStore, channel: string, l: {text: string; 
   const text = l.text.trim();
   if (text.length < 8) throw new Error('a lesson needs a full sentence');
   const same = (t: string) => norm(t).replace(/ /g, '');
-  const dup = (await listLessons(s, channel)).find((x) => x.status !== 'retired' && same(x.text) === same(text));
-  if (dup) return dup;
+  const dup = (await listLessons(s, channel)).find((x) => same(x.text) === same(text));
+  if (dup) return dup; // a retired or declined one stays retired: the owner already said no
   const lesson: Lesson = {id: newId(), text, status: l.active ? 'active' : 'proposed', at: new Date().toISOString(), source: l.source, by: l.by,
     tags: (l.tags ?? []).map((t) => t.toLowerCase()), ...(l.expiresDays ? {expires: new Date(Date.now() + l.expiresDays * 864e5).toISOString()} : {}), ...(l.why ? {why: l.why} : {})};
   await s.put({pk: pk(channel), sk: lesson.id, ...lesson}, {ifVersion: 0});

@@ -5,7 +5,7 @@
  * harness trace <file.jsonl> [--json]                                                   what a run did
  *
  * Owner commands (all take --channel <dir>; the store is HARNESS_STORE, default <channel>/.harness/store):
- * harness approvals [--all]              what agents asked for        harness approve <id> | deny <id> ["note"]
+ * harness approvals [--all]              what agents asked for        harness approve <id> [--again] | deny <id> ["note"]
  * harness jobs [--all]                   durable jobs                 harness jobs work [--once] [--machine mac|cloud]
  * harness jobs add <vp args...>          queue a long command         harness jobs cancel <id>
  * harness memory [--all]                 lessons                      harness memory add "<text>" --source <s> [--tags a,b]
@@ -25,7 +25,7 @@ import {cancelJob, enqueue, listJobs, work} from '../src/jobs';
 import {addLesson, listLessons, setLessonStatus} from '../src/memory';
 import {classify} from '../src/policy';
 import {createServer} from '../src/server';
-import {openStore} from '../src/store';
+import {absoluteStoreSpec, openStore} from '../src/store';
 import {isStep, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
 
@@ -60,7 +60,7 @@ if (cmd === 'serve') {
   const self = fileURLToPath(new URL('./harness.mjs', import.meta.url));
   const mcp = {command: process.execPath, args: [self, 'serve'],
     env: {HARNESS_CHANNEL: channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: engine,
-      ...(vp ? {HARNESS_VP: vp} : {}), ...(process.env.HARNESS_STORE ? {HARNESS_STORE: process.env.HARNESS_STORE} : {})}};
+      ...(vp ? {HARNESS_VP: vp} : {}), ...(process.env.HARNESS_STORE ? {HARNESS_STORE: absoluteStoreSpec()!} : {})}};
   const call = engineCall(engine as 'claude', mcp, stepPrompt(step as keyof typeof STEPS, slug), dir, model);
   writeFiles(call);
   if (dry) { console.log(JSON.stringify({run, bin: call.bin, args: call.args, files: Object.keys(call.files)}, null, 2)); process.exit(0); }
@@ -96,7 +96,7 @@ if (cmd === 'serve') {
 } else die(`unknown command "${cmd}"\n${USAGE}`);
 
 async function owner(cmd: string) {
-  const all = bool('all'), once = bool('once'), source = flag('source'), tagsFlag = flag('tags'), machineFlag = flag('machine'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), vp = vpArgv(flag('vp'));
+  const all = bool('all'), once = bool('once'), again = bool('again'), source = flag('source'), tagsFlag = flag('tags'), machineFlag = flag('machine'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), vp = vpArgv(flag('vp'));
   const [, sub, ...args] = argv;
   if (cmd === 'policy') {
     const d = classify(argv.slice(1));
@@ -117,8 +117,8 @@ async function owner(cmd: string) {
   }
   if (cmd === 'approve' || cmd === 'deny') {
     const id = sub ?? die(`${cmd} <id>`);
-    const a = cmd === 'deny' ? await denyApproval(s, ch, id, args.join(' ') || undefined)
-      : await approve(s, ch, id, {vp, cwd: channel, onLesson: async (lid) => { await setLessonStatus(s, ch, lid, 'active'); }});
+    const a = cmd === 'deny' ? await denyApproval(s, ch, id, args.join(' ') || undefined, async (lid) => { await setLessonStatus(s, ch, lid, 'retired'); })
+      : await approve(s, ch, id, {vp, cwd: channel, again, onLesson: async (lid) => { await setLessonStatus(s, ch, lid, 'active'); }});
     console.log(`${a.id} ${a.status}${a.result ? ` (exit ${a.result.code})\n${a.result.tail.slice(-1500)}` : ''}`);
     process.exit(a.status === 'failed' ? 1 : 0);
   }
