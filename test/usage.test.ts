@@ -24,11 +24,15 @@ test('Codex (as seen on the Mac, 0.177.4): turns summed; no model in the stream,
   const usd = priceUsage(u, {'gpt-6.2': {input: 2, output: 10, cached: 0.2}}, 'gpt-6.2-sol')!;
   assert.ok(Math.abs(usd - ((86877 - 82929) * 2 + 82929 * 0.2 + 338 * 10) / 1e6) < 1e-12);
 });
-test('Antigravity: only turn events count, so a cumulative end event is not added twice', () => {
-  const u = parseUsage(lines({event: 'conversation_start', conversation_start: {conversationId: 'c1'}},
-    {event: 'turn_complete', turn_complete: {usage: {inputTokens: 300, outputTokens: 40}}},
-    {event: 'conversation_end', conversation_end: {usage: {inputTokens: 300, outputTokens: 40}}}), 'agy');
-  assert.deepEqual([u.session, u.input, u.output, u.turns], ['c1', 300, 40, 1]);
+test('Antigravity (events as seen on the Mac, 1.6.1): totals from the result; denied actions fail the run', () => {
+  const run = (extra: Record<string, unknown> = {}) => parseUsage(lines(
+    {event: 'init', conversation_id: '683068e0', init: {cwd: '/tmp/ch'}},
+    {event: 'step_update', step_update: {step_type: 'agent_response', usage: {input_tokens: 12657, output_tokens: 639}}},
+    {event: 'result', result: {conversation_id: '683068e0', status: 'SUCCESS', num_turns: 1, usage: {input_tokens: 23697, output_tokens: 1255, thinking_tokens: 706, cache_read_tokens: 48019, total_tokens: 24952}, denied_actions: [], ...extra}}), 'agy');
+  const u = run();
+  assert.deepEqual([u.session, u.input, u.cached, u.output, u.turns, u.error], ['683068e0', 23697 + 48019, 48019, 1255 + 706, 1, undefined]);
+  assert.match(run({denied_actions: [{action: 'mcp', display_name: 'McpTool'}]}).error!, /denied McpTool/);
+  assert.match(run({status: 'ERROR'}).error!, /ERROR/);
 });
 test('streamed in odd chunks it gives the same totals', () => {
   const text = lines({type: 'thread.started', thread_id: 't'}, ...Array.from({length: 50}, () => ({type: 'turn.completed', usage: {input_tokens: 10, output_tokens: 1}})));

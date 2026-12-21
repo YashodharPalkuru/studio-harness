@@ -1,0 +1,15 @@
+{
+  "name": "shots-basic",
+  "step": "shots",
+  "engines": ["claude", "codex", "agy"],
+  "models": {"claude": "sonnet"},
+  "topics": [
+    {"slug": "jet-blades", "from": "jet-blades"}
+  ],
+  "keep": ["brief.md", "facts.md", "story.md", "style.json", "style.md", "format.json", "format.md"],
+  "scorer": {
+    "vp": ["helper", "critic", "{slug}", "Judge shots.json against story.md, the skill and the channel playbook: does each picture follow the exact words, start from the real object, keep one hero object, avoid static stretches, and pass vp explainer check? List the three biggest problems, then end with one line exactly like SCORE: 7.5 (0-10)."],
+    "pattern": "SCORE:\\s*(\\d+(?:\\.\\d+)?)"
+  },
+  "dropLimit": 1
+}

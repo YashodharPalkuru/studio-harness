@@ -12,6 +12,9 @@ harness approvals | approve <id> | deny <id>      what agents asked the owner fo
 harness jobs [add|work|cancel]                    durable jobs for long vp commands, on any machine
 harness memory [add|retire]                       the channel's lessons in the shared store
 harness policy <vp args...>                       what an agent may do with a vp command
+harness runs                                      every run: engine, step, result, time, tokens, cost
+harness bench suites/shots-basic.json             one step on every engine, critic-scored; exit 1 on a score drop
+harness scoreboard                                scores by suite, engine, model and platform version
 ```
 
 State (approvals, jobs, lessons) lives in a store: a folder by default (`<channel>/.harness/store`), or DynamoDB with
