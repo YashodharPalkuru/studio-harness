@@ -21,3 +21,11 @@ Phases from the harness plan of 21 Dec 2026 (owner approved; full autonomy to bu
 - Mac, 21 Dec (claude 2.1.347, codex-cli 0.177.4, agy 1.6.1, video-platform 0de60bf): Claude haiku ran the smoke step
   in 10 s, 6 tool calls, $0.0028. Codex's `-c mcp_servers.*` overrides work; it needs `--skip-git-repo-check` outside a
   git repo. agy refuses `mcpServers` in `--settings` ("unknown setting"); MCP servers come only from `agy mcp add`.
+
+## Known engine limits (21 Dec, Mac)
+- agy writes a cache of the vp tool list to `~/.gemini/antigravity-cli/mcp/vp` on each run; there is no flag to move
+  it. Harmless (descriptions only), but it sits in the owner's global agy folder.
+- agy exits 0 even when it denies a tool; the harness reads `denied_actions` and fails the step.
+- Costs: Claude reports its own; Codex and agy are priced from `vp agents --json` (API-equivalent, not money on a
+  plan). Codex's model comes from `~/.codex/config.toml` when none is named. agy reports no model: name one with
+  `--model` to price it.

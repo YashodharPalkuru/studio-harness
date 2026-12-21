@@ -76,10 +76,23 @@ export class UsageParser {
 
 export const parseUsage = (stdout: string, engine: EngineId): Usage => { const p = new UsageParser(engine); p.write(stdout); return p.end(); };
 
+/**
+ * A model's price: exact name, then the longest name prefix, then `re:<source>` keys (vp's table) tested the way vp
+ * tests them, unanchored, first match in vp's order, so the harness and vp's ledger price a model the same.
+ */
+export const priceFor = (model: string, prices: Prices) => {
+  if (prices[model]) return prices[model];
+  const plain = Object.keys(prices).filter((k) => !k.startsWith('re:'));
+  const pre = plain.filter((k) => model.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  if (pre) return prices[pre];
+  return Object.entries(prices).find(([k]) => { if (!k.startsWith('re:')) return false; try { return new RegExp(k.slice(3)).test(model); } catch { return false; } })?.[1];
+};
+
 /** USD for a run: the engine's own figure when it gives one, else tokens x the price table, else undefined (unpriced). */
-export const priceUsage = (u: Usage, prices: Prices = {}, model = u.model): number | undefined => {
+export const priceUsage = (u: Usage, prices: Prices | Prices[] = {}, model = u.model): number | undefined => {
   if (u.usd !== undefined) return u.usd;
-  const p = model && (prices[model] ?? Object.entries(prices).find(([k]) => model.startsWith(k))?.[1]);
+  // several tables: the first that prices the model wins (the owner's prices.json before vp's table)
+  const p = model ? (Array.isArray(prices) ? prices : [prices]).map((t) => priceFor(model, t)).find(Boolean) : undefined;
   if (!p) return undefined;
   const cachedPrice = p.cached ?? p.input;
   return ((u.input - u.cached) * p.input + u.cached * cachedPrice + u.output * p.output) / 1e6;

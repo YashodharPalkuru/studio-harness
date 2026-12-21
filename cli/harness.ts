@@ -65,7 +65,7 @@ if (cmd === 'serve') {
     const call = engineCall(engine as 'claude', {command: process.execPath, args: [HARNESS_CLI, 'serve'], env: {HARNESS_CHANNEL: channel}}, stepPrompt(step as keyof typeof STEPS, slug), '<run dir>', model);
     console.log(JSON.stringify({bin: call.bin, args: call.args, files: Object.keys(call.files), env: call.env}, null, 2)); process.exit(0);
   }
-  const r = await runStep({engine: engine as 'claude', step: step as keyof typeof STEPS, slug, channel, model, vp: vp ? vpArgv(vp).join(' ') : undefined, onOut: (x) => process.stdout.write(x)});
+  const r = await runStep({engine: engine as 'claude', step: step as keyof typeof STEPS, slug, channel, model, vp: vpArgv(vp).join(' '), onOut: (x) => process.stdout.write(x)});
   console.error(`harness: run ${r.run} ${r.ok ? 'done' : `failed (${r.usage.error ?? `exit ${r.code}`})`}; trace ${r.trace}`);
   process.exit(r.ok ? 0 : r.code || 1);
 } else if (cmd === 'bench') {
@@ -90,7 +90,7 @@ if (cmd === 'serve') {
   if (json) console.log(JSON.stringify(rows, null, 2));
   else {
     if (!rows.length) console.log('no scores yet: run harness bench <suite.json>');
-    for (const r of rows) console.log(`${r.suite.padEnd(14)} ${r.engine.padEnd(6)} ${(r.model || 'default').padEnd(18)} ${(r.platform || '').padEnd(16)} ${String(r.ok).padStart(2)}/${r.n} ok  mean ${r.mean?.toFixed(2) ?? '-'}  min ${r.min ?? '-'}  ${r.usd !== undefined ? `$${r.usd.toFixed(3)}` : 'unpriced'}  ${r.sec.toFixed(0)} s  ${r.last.slice(0, 16)}`);
+    for (const r of rows) console.log(`${r.suite.padEnd(14)} ${r.engine.padEnd(6)} ${(r.model || 'default').padEnd(18)} ${(r.platform || '').padEnd(16)} ${String(r.ok).padStart(2)}/${r.n} ok  mean ${r.mean?.toFixed(2) ?? '-'}  min ${r.min ?? '-'}  ${r.usd !== undefined ? `$${r.usd.toFixed(3)}` : 'unpriced'}${r.helperUsd ? ` + helpers $${r.helperUsd.toFixed(3)}` : ''}  ${r.sec.toFixed(0)} s  ${r.last.slice(0, 16)}`);
   }
 } else if (cmd === 'eval') {
   const json = bool('json');
@@ -109,7 +109,7 @@ if (cmd === 'serve') {
   if (json) console.log(JSON.stringify(s, null, 2));
   else {
     console.log(`${s.runs} run(s)${s.engine ? ` ${s.engine} ${s.step} ${s.slug}` : ''}${s.ok === undefined ? '' : s.ok ? ' ok' : ' FAILED'}, ${(s.runMs / 1000).toFixed(0)} s; ${s.calls} tool calls, ${s.failed} failed, ${(s.ms / 1000).toFixed(1)} s in tools`);
-    console.log(`  tokens in ${s.tokens.input}, out ${s.tokens.output}, cached ${s.tokens.cached}; cost ${s.unpriced ? 'unpriced' : `$${s.usd.toFixed(4)}`}`);
+    console.log(s.unmeasured ? '  tokens and cost not recorded (run made before usage was traced)' : `  tokens in ${s.tokens.input}, out ${s.tokens.output}, cached ${s.tokens.cached}; cost ${s.unpriced ? 'unpriced' : `$${s.usd.toFixed(4)}`}`);
     for (const [t, b] of Object.entries(s.byTool).sort((a, b) => b[1].calls - a[1].calls)) console.log(`  ${t.padEnd(16)} ${b.calls} calls, ${b.failed} failed, ${(b.ms / 1000).toFixed(1)} s`);
   }
 } else if (cmd === 'runs') {
@@ -119,7 +119,7 @@ if (cmd === 'serve') {
   if (json) console.log(JSON.stringify(rows, null, 2));
   else {
     if (!rows.length) console.log('no runs yet');
-    for (const r of rows) console.log(`${r.run}  ${(r.engine ?? '').padEnd(6)} ${(r.step ?? '').padEnd(14)} ${(r.slug ?? '').padEnd(16)} ${r.ok === undefined ? 'running' : r.ok ? 'ok     ' : 'failed '} ${String(Math.round(r.runMs / 1000)).padStart(5)} s  ${String(r.calls).padStart(3)} calls  ${String(r.tokens.input + r.tokens.output).padStart(9)} tok  ${r.unpriced ? 'unpriced' : `$${r.usd.toFixed(3)}`}`);
+    for (const r of rows) console.log(`${r.run}  ${(r.engine ?? '').padEnd(6)} ${(r.step ?? '').padEnd(14)} ${(r.slug ?? '').padEnd(16)} ${r.ok === undefined ? 'running' : r.ok ? 'ok     ' : 'failed '} ${String(Math.round(r.runMs / 1000)).padStart(5)} s  ${String(r.calls).padStart(3)} calls  ${r.unmeasured ? '        — tok  not recorded' : `${String(r.tokens.input + r.tokens.output).padStart(9)} tok  ${r.unpriced ? 'unpriced' : `$${r.usd.toFixed(3)}`}`}`);
   }
 } else if (['approvals', 'approve', 'deny', 'jobs', 'memory', 'policy', 'store'].includes(cmd)) {
   await owner(cmd);

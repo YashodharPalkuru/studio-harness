@@ -38,14 +38,25 @@ test('bench: fresh copies per engine, scored, stored; scoreboard and the drop ga
   const suite = Suite.parse({name: 'shots-basic', step: 'shots', engines: ['claude', 'codex'], topics: [{slug: 'demo'}], keep: ['brief.md'],
     scorer: {vp: ['helper', 'critic', '{slug}', 'score it']}, dropLimit: 1});
   const fakeRun: Parameters<typeof runBench>[0]['run'] = async (o) => {
-    assert.match(readFileSync(join(channelInfo(dir).videos, o.slug, 'brief.md'), 'utf8'), /jet blades/, 'the topic\'s inputs are copied');
-    assert.equal(existsSync(join(channelInfo(dir).videos, o.slug, 'picks.json')), false, 'only the kept files');
+    assert.notEqual(o.channel, dir, 'each run gets its own channel copy');
+    assert.match(readFileSync(join(channelInfo(o.channel).videos, o.slug, 'brief.md'), 'utf8'), /jet blades/, 'the topic\'s inputs are copied');
+    assert.equal(existsSync(join(channelInfo(o.channel).videos, o.slug, 'picks.json')), false, 'only the kept files');
+    assert.equal(existsSync(join(channelInfo(dir).videos, o.slug)), false, 'the owner\'s channel gets no bench folders');
+    const y = readFileSync(join(o.channel, 'channel.yaml'), 'utf8');
+    assert.match(y, new RegExp(`research: ${o.engine === 'claude' ? 'default' : o.engine}`), 'research helper runs on the engine under test');
+    assert.match(y, /handle: "?@fixture-channel/, 'the rest of channel.yaml is kept');
+    assert.ok(o.env?.VOICE_LEDGER?.startsWith(o.channel), 'helpers write the copy\'s ledger, never the owner\'s');
+    assert.equal(o.runsDir, join(dir, '.harness', 'runs'), 'traces land in the owner\'s run list');
+    const {writeFileSync} = await import('node:fs'); writeFileSync(join(channelInfo(o.channel).videos, o.slug, 'facts.md'), 'made by the engine');
     return {run: `r-${o.engine}`, ok: true, code: 0, ms: 1000, usage: {input: 10, output: 5, cached: 0, turns: 1}, usd: 0.02, trace: '', dir: ''};
   };
   process.env.FAKE_VP_SCORES = JSON.stringify({claude: 8, codex: 6});
   let first;
   try { first = await runBench({store, channel: dir, vp: VP, suite, run: fakeRun}); } finally { delete process.env.FAKE_VP_SCORES; }
   assert.deepEqual(first.map((s) => [s.engine, s.score, s.slug]), [['claude', 8, 'demo'], ['codex', 6, 'demo']]);
+  const home = join(dir, '.harness', 'bench', first[0].batch);
+  assert.equal(readFileSync(join(home, 'videos', 'bench-shots-basic-demo-codex', 'facts.md'), 'utf8'), 'made by the engine', 'the engine\'s output is kept');
+  assert.equal(existsSync(join(home, 'codex-demo')), false, 'the channel copy is removed after scoring');
   const ch = channelInfo(dir).id;
   assert.equal((await listScores(store, ch, 'shots-basic')).length, 2);
   const rows = scoreboard(await listScores(store, ch));
@@ -92,6 +103,7 @@ test('runStep: agy\'s workspace config is placed for the run and removed after; 
   writeFileSync(probe, `import {existsSync} from 'node:fs'; console.log(JSON.stringify({event: 'result', result: {status: existsSync('.agents/mcp_config.json') ? 'SUCCESS' : 'MISSING', usage: {}}}));`);
   const r = await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]});
   assert.equal(r.ok, true, r.usage.error); assert.equal(existsSync(cfg), false, 'removed after the run');
+  assert.equal(existsSync(join(dir, '.agents')), false, 'and no empty .agents/ folder is left behind');
   mkdirSync(join(dir, '.agents'), {recursive: true}); writeFileSync(cfg, '{"mcpServers": {"mine": {}}}');
   await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]});
   assert.equal(readFileSync(cfg, 'utf8'), '{"mcpServers": {"mine": {}}}', 'never overwrites the owner\'s file');
@@ -102,4 +114,23 @@ test('runStep: a hung engine is stopped and the run says it timed out', async ()
   const hang = join(dir, 'hang.mjs'); writeFileSync(hang, 'setInterval(() => {}, 1000);');
   const r = await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, hang], timeoutMs: 300});
   assert.equal(r.ok, false); assert.match(r.usage.error!, /timed out/);
+});
+
+test('runStep: a Codex run gets an API-equivalent cost from vp\'s price table, with the model from Codex\'s own config', async () => {
+  const dir = chan(), {writeFileSync, mkdtempSync} = await import('node:fs'), {tmpdir} = await import('node:os');
+  const codexHome = mkdtempSync(join(tmpdir(), 'codex-'));
+  writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.2-sol"\n[profiles.x]\nmodel = "other"\n');
+  const eng = join(dir, 'codex.mjs');
+  writeFileSync(eng, `console.log(JSON.stringify({type: 'thread.started', thread_id: 't1'})); console.log(JSON.stringify({type: 'turn.completed', usage: {input_tokens: 1000000, cached_input_tokens: 0, output_tokens: 100000}}));`);
+  const prev = process.env.CODEX_HOME; process.env.CODEX_HOME = codexHome;
+  try {
+    const r = await runStep({engine: 'codex', step: 'smoke', slug: 'demo', channel: dir, vp: `${process.execPath} ${join(FIX, 'fake-vp.mjs')}`, binOverride: [process.execPath, eng]});
+    assert.equal(r.model, 'gpt-6.2-sol');
+    assert.equal(r.usd, 3, '1M input x $2 + 0.1M output x $10');
+  } finally { if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev; }
+});
+
+test('summarize: a run recorded before usage existed is unmeasured, not zero', () => {
+  const s = summarize([{t: 'run-start', engine: 'claude', step: 'smoke', slug: 'd'}, {t: 'run-end', ok: true, ms: 10}] as never);
+  assert.equal(s.unmeasured, 1);
 });
