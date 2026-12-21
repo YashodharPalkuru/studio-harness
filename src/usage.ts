@@ -79,7 +79,8 @@ export const parseUsage = (stdout: string, engine: EngineId): Usage => { const p
 /** USD for a run: the engine's own figure when it gives one, else tokens x the price table, else undefined (unpriced). */
 export const priceUsage = (u: Usage, prices: Prices = {}, model = u.model): number | undefined => {
   if (u.usd !== undefined) return u.usd;
-  const p = model && (prices[model] ?? Object.entries(prices).find(([k]) => model.startsWith(k))?.[1]);
+  // exact name, then a name prefix, then a pattern (vp agents --json gives its price table as regex sources)
+  const p = model && (prices[model] ?? Object.entries(prices).find(([k]) => model.startsWith(k))?.[1] ?? Object.entries(prices).find(([k]) => { try { return new RegExp(k).test(model); } catch { return false; } })?.[1]);
   if (!p) return undefined;
   const cachedPrice = p.cached ?? p.input;
   return ((u.input - u.cached) * p.input + u.cached * cachedPrice + u.output * p.output) / 1e6;

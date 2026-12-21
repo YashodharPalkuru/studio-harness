@@ -3,13 +3,15 @@
  * server, stream its events into the usage parser, and close the trace. `harness run` and `harness bench` both use it.
  */
 import {spawn} from 'node:child_process';
-import {closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {engineCall, writeFiles, type EngineId} from './engines';
 import {stepPrompt, type StepId} from './steps';
 import {absoluteStoreSpec} from './store';
 import {Trace} from './trace';
+import {runVp} from './vprun';
 import {priceUsage, UsageParser, type Prices, type Usage} from './usage';
 
 export const HARNESS_CLI = fileURLToPath(new URL('../cli/harness.mjs', import.meta.url));
@@ -17,6 +19,26 @@ export const newRunId = () => `${new Date().toISOString().replace(/[-:]/g, '').r
 
 /** Optional USD prices per million tokens for engines that report no cost: <channel>/.harness/prices.json. */
 export const loadPrices = (channel: string): Prices => { try { return JSON.parse(readFileSync(join(channel, '.harness', 'prices.json'), 'utf8')) as Prices; } catch { return {}; } };
+
+/** vp's own API price table for non-Claude models (`vp agents --json`), so Codex and agy runs get an API-equivalent cost. */
+const vpPriceCache = new Map<string, Prices>();
+export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
+  const k = vp.join(' ');
+  if (vpPriceCache.has(k)) return vpPriceCache.get(k)!;
+  const out: Prices = {};
+  const r = await runVp(['agents', '--json'], {vp, cwd, agentRun: true, timeoutMs: 30_000});
+  try {
+    const j = JSON.parse(r.out.slice(r.out.indexOf('{'))) as {prices?: {model: string; input: number; cachedInput?: number; output: number}[]};
+    for (const p of j.prices ?? []) out[p.model] = {input: p.input, output: p.output, ...(p.cachedInput !== undefined ? {cached: p.cachedInput} : {})};
+  } catch { /* an older vp without --json: runs stay unpriced */ }
+  vpPriceCache.set(k, out);
+  return out;
+};
+
+/** The model Codex uses when none is named: `model = "..."` in $CODEX_HOME/config.toml (default ~/.codex). */
+export const codexDefaultModel = (home = process.env.CODEX_HOME ?? join(homedir(), '.codex')): string | undefined => {
+  try { return /^\s*model\s*=\s*"([^"]+)"/m.exec(readFileSync(join(home, 'config.toml'), 'utf8'))?.[1]; } catch { return undefined; }
+};
 
 export type StepRun = {run: string; ok: boolean; code: number; ms: number; usage: Usage; usd?: number; model?: string; trace: string; dir: string};
 export type StepOptions = {engine: EngineId; step: StepId; slug: string; channel: string; model?: string; vp?: string;
@@ -38,13 +60,18 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
-  const written: string[] = [];
+  const written: string[] = [], made: string[] = [];
   for (const [rel, text] of Object.entries(files)) {
     const p = join(channel, rel);
     if (existsSync(p) && !readFileSync(p, 'utf8').includes('"harness-managed"')) continue; // the owner's own file: leave it
+    if (!existsSync(dirname(p))) made.push(dirname(p));
     mkdirSync(dirname(p), {recursive: true}); writeFileSync(p, text); written.push(p);
   }
-  return () => { for (const p of written) rmSync(p, {force: true}); rmSync(lock, {force: true}); };
+  return () => {
+    for (const p of written) rmSync(p, {force: true});
+    for (const d of made) { try { if (!readdirSync(d).length) rmdirSync(d); } catch { /* not empty or gone */ } } // leave no empty .agents/
+    rmSync(lock, {force: true});
+  };
 };
 
 export const runStep = async (o: StepOptions): Promise<StepRun> => {
@@ -70,7 +97,10 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   clearTimeout(timer); if (kill) clearTimeout(kill);
   release?.();
   if (timedOut) parser.u.error = `timed out after ${Math.round((o.timeoutMs ?? 3600_000) / 60_000)} min`;
-  const u = parser.end(), model = u.model ?? o.model, usd = priceUsage(u, loadPrices(o.channel), model);
+  const u = parser.end(), model = u.model ?? o.model ?? (o.engine === 'codex' ? codexDefaultModel() : undefined);
+  const vp = (o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean);
+  const prices = {...(u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}), ...loadPrices(o.channel)};
+  const usd = priceUsage(u, prices, model);
   const ok = code === 0 && !u.error, ms = Date.now() - t0;
   trace.write({t: 'run-end', ok, ms, note: u.error ?? `exit ${code}`,
     usage: {...(u.session ? {session: u.session} : {}), ...(model ? {model} : {}), input: u.input, output: u.output, cached: u.cached, turns: u.turns, ...(usd !== undefined ? {usd} : {})}});

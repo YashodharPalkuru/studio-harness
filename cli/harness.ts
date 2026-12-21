@@ -119,7 +119,7 @@ if (cmd === 'serve') {
   if (json) console.log(JSON.stringify(rows, null, 2));
   else {
     if (!rows.length) console.log('no runs yet');
-    for (const r of rows) console.log(`${r.run}  ${(r.engine ?? '').padEnd(6)} ${(r.step ?? '').padEnd(14)} ${(r.slug ?? '').padEnd(16)} ${r.ok === undefined ? 'running' : r.ok ? 'ok     ' : 'failed '} ${String(Math.round(r.runMs / 1000)).padStart(5)} s  ${String(r.calls).padStart(3)} calls  ${String(r.tokens.input + r.tokens.output).padStart(9)} tok  ${r.unpriced ? 'unpriced' : `$${r.usd.toFixed(3)}`}`);
+    for (const r of rows) console.log(`${r.run}  ${(r.engine ?? '').padEnd(6)} ${(r.step ?? '').padEnd(14)} ${(r.slug ?? '').padEnd(16)} ${r.ok === undefined ? 'running' : r.ok ? 'ok     ' : 'failed '} ${String(Math.round(r.runMs / 1000)).padStart(5)} s  ${String(r.calls).padStart(3)} calls  ${r.unmeasured ? '        — tok  not recorded' : `${String(r.tokens.input + r.tokens.output).padStart(9)} tok  ${r.unpriced ? 'unpriced' : `$${r.usd.toFixed(3)}`}`}`);
   }
 } else if (['approvals', 'approve', 'deny', 'jobs', 'memory', 'policy', 'store'].includes(cmd)) {
   await owner(cmd);

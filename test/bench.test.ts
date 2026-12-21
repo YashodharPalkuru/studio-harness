@@ -92,6 +92,7 @@ test('runStep: agy\'s workspace config is placed for the run and removed after; 
   writeFileSync(probe, `import {existsSync} from 'node:fs'; console.log(JSON.stringify({event: 'result', result: {status: existsSync('.agents/mcp_config.json') ? 'SUCCESS' : 'MISSING', usage: {}}}));`);
   const r = await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]});
   assert.equal(r.ok, true, r.usage.error); assert.equal(existsSync(cfg), false, 'removed after the run');
+  assert.equal(existsSync(join(dir, '.agents')), false, 'and no empty .agents/ folder is left behind');
   mkdirSync(join(dir, '.agents'), {recursive: true}); writeFileSync(cfg, '{"mcpServers": {"mine": {}}}');
   await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]});
   assert.equal(readFileSync(cfg, 'utf8'), '{"mcpServers": {"mine": {}}}', 'never overwrites the owner\'s file');
@@ -102,4 +103,23 @@ test('runStep: a hung engine is stopped and the run says it timed out', async ()
   const hang = join(dir, 'hang.mjs'); writeFileSync(hang, 'setInterval(() => {}, 1000);');
   const r = await runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, hang], timeoutMs: 300});
   assert.equal(r.ok, false); assert.match(r.usage.error!, /timed out/);
+});
+
+test('runStep: a Codex run gets an API-equivalent cost from vp\'s price table, with the model from Codex\'s own config', async () => {
+  const dir = chan(), {writeFileSync, mkdtempSync} = await import('node:fs'), {tmpdir} = await import('node:os');
+  const codexHome = mkdtempSync(join(tmpdir(), 'codex-'));
+  writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.2-sol"\n[profiles.x]\nmodel = "other"\n');
+  const eng = join(dir, 'codex.mjs');
+  writeFileSync(eng, `console.log(JSON.stringify({type: 'thread.started', thread_id: 't1'})); console.log(JSON.stringify({type: 'turn.completed', usage: {input_tokens: 1000000, cached_input_tokens: 0, output_tokens: 100000}}));`);
+  const prev = process.env.CODEX_HOME; process.env.CODEX_HOME = codexHome;
+  try {
+    const r = await runStep({engine: 'codex', step: 'smoke', slug: 'demo', channel: dir, vp: `${process.execPath} ${join(FIX, 'fake-vp.mjs')}`, binOverride: [process.execPath, eng]});
+    assert.equal(r.model, 'gpt-6.2-sol');
+    assert.equal(r.usd, 3, '1M input x $2 + 0.1M output x $10');
+  } finally { if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev; }
+});
+
+test('summarize: a run recorded before usage existed is unmeasured, not zero', () => {
+  const s = summarize([{t: 'run-start', engine: 'claude', step: 'smoke', slug: 'd'}, {t: 'run-end', ok: true, ms: 10}] as never);
+  assert.equal(s.unmeasured, 1);
 });

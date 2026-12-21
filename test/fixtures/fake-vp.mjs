@@ -8,4 +8,5 @@ if (process.env.FAKE_VP_SCORES && args[0] === 'helper') {
   const m = JSON.parse(process.env.FAKE_VP_SCORES), k = Object.keys(m).find((e) => String(args[2]).endsWith(`-${e}`));
   console.log(`The format is SCORE: n.\nVerdict.\nSCORE: ${k ? m[k] : 'none'}`); process.exit(0);
 }
+if (args[0] === 'agents' && args.includes('--json')) { console.log(JSON.stringify({agents: [], prices: [{model: 'gpt-6(\\.\\d)?-sol', input: 2, cachedInput: 0.1, output: 10}]})); process.exit(0); }
 console.log(JSON.stringify({args, cwd: process.cwd(), agentRun: process.env.VP_AGENT_RUN ?? null}));
