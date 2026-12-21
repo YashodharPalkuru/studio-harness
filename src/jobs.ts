@@ -12,13 +12,18 @@ import {hostname} from 'node:os';
 import {classify} from './policy';
 import {newId, update, type DocStore, type Item} from './store';
 import {runVp} from './vprun';
+import type {Moved} from './blobs';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export type Job = {id: string; key: string; argv: string[]; status: JobStatus; at: string; by?: string; run?: string;
   attempts: number; maxAttempts: number; notBefore?: string; lease?: {holder: string; until: string};
   startedAt?: string; endedAt?: string; machine?: string; code?: number | null; tail?: string; ms?: number; error?: string; where?: 'any' | 'mac' | 'cloud';
   /** The command is stopped after this long and the attempt counts as failed (default JOB_TIMEOUT_MS). */
-  timeoutMs?: number};
+  timeoutMs?: number;
+  /** Files sent with the job (blobs.ts): restored before the run on another machine. */
+  inputs?: Moved[];
+  /** Files the run made or changed, sent back (harness jobs fetch). */
+  outputs?: Moved[]};
 export const JOB_TIMEOUT_MS = 3 * 3600_000;
 
 const pk = (channel: string) => `JOB#${channel}`;
@@ -28,14 +33,17 @@ export const LEASE_MS = 2 * 60_000;
 export const RETRY_BASE_MS = 30_000;
 
 /** Queue a long command. Refuses anything the policy does not call long, read or write: jobs never spend or publish. */
-export const enqueue = async (s: DocStore, channel: string, argv: string[], o: {by?: string; run?: string; maxAttempts?: number; where?: Job['where']; timeoutMs?: number} = {}): Promise<{job: Job; existing: boolean}> => {
+export const enqueue = async (s: DocStore, channel: string, argv: string[], o: {by?: string; run?: string; maxAttempts?: number; where?: Job['where']; timeoutMs?: number;
+    /** Runs with the new job's id before it is queued (to upload its inputs), so no worker sees it half-made. */
+    prepare?: (id: string) => Promise<Partial<Job>>} = {}): Promise<{job: Job; existing: boolean}> => {
   const d = classify(argv);
   if (!['long', 'read', 'write'].includes(d.risk)) throw new Error(`vp ${argv.join(' ')} is ${d.risk}: ${d.why}. File an approval instead.`);
   const key = jobKey(argv);
   const live = (await listJobs(s, channel)).find((j) => j.key === key && (j.status === 'queued' || j.status === 'running'));
   if (live) return {job: live, existing: true};
-  const job: Job = {id: newId(), key, argv, status: 'queued', at: new Date().toISOString(), attempts: 0, maxAttempts: o.maxAttempts ?? 2,
-    ...(o.by ? {by: o.by} : {}), ...(o.run ? {run: o.run} : {}), where: o.where ?? 'any', timeoutMs: o.timeoutMs ?? JOB_TIMEOUT_MS};
+  const id = newId();
+  const job: Job = {id, key, argv, status: 'queued', at: new Date().toISOString(), attempts: 0, maxAttempts: o.maxAttempts ?? 2,
+    ...(o.by ? {by: o.by} : {}), ...(o.run ? {run: o.run} : {}), where: o.where ?? 'any', timeoutMs: o.timeoutMs ?? JOB_TIMEOUT_MS, ...(o.prepare ? await o.prepare(id) : {})};
   await s.put({pk: pk(channel), sk: job.id, ...job}, {ifVersion: 0});
   return {job, existing: false};
 };
@@ -82,13 +90,13 @@ export const renew = async (s: DocStore, channel: string, id: string, holder: st
 };
 
 /** Record a run's result. Returns undefined when the job was cancelled or taken over meanwhile: the result is dropped. */
-export const finish = async (s: DocStore, channel: string, id: string, holder: string, r: {code: number | null; tail: string; ms: number}): Promise<Job | undefined> => {
+export const finish = async (s: DocStore, channel: string, id: string, holder: string, r: {code: number | null; tail: string; ms: number; extra?: Partial<Job>}): Promise<Job | undefined> => {
   let mine = false;
   const out = await update(s, pk(channel), id, (cur) => {
     if (!cur || cur.status !== 'running' || (cur.lease as Job['lease'])?.holder !== holder) return undefined;
     mine = true;
     const ok = r.code === 0, again = !ok && (cur.attempts as number) < (cur.maxAttempts as number);
-    return {...cur, pk: pk(channel), sk: id, lease: undefined, code: r.code, tail: r.tail, ms: r.ms, endedAt: new Date().toISOString(),
+    return {...cur, ...r.extra, pk: pk(channel), sk: id, lease: undefined, code: r.code, tail: r.tail, ms: r.ms, endedAt: new Date().toISOString(),
       status: ok ? 'done' : again ? 'queued' : 'failed',
       ...(again ? {notBefore: new Date(Date.now() + RETRY_BASE_MS * 2 ** ((cur.attempts as number) - 1)).toISOString()} : {})};
   });
@@ -96,7 +104,13 @@ export const finish = async (s: DocStore, channel: string, id: string, holder: s
 };
 
 /** Run jobs until none are left (once) or forever. vp runs as an agent run: a job never spends or publishes. */
-export const work = async (s: DocStore, channel: string, o: {vp: string[]; cwd: string; holder?: string; once?: boolean; machine?: 'mac' | 'cloud' | 'any'; idleMs?: number; log?: (m: string) => void; stop?: AbortSignal}) => {
+export type WorkHooks = {
+  /** Before the command: restore the job's inputs. A throw fails the attempt. */
+  before?: (j: Job) => Promise<void>;
+  /** After it: send back outputs; what it returns is saved on the job. */
+  after?: (j: Job) => Promise<Partial<Job>>;
+};
+export const work = async (s: DocStore, channel: string, o: {vp: string[]; cwd: string; holder?: string; once?: boolean; machine?: 'mac' | 'cloud' | 'any'; idleMs?: number; log?: (m: string) => void; stop?: AbortSignal} & WorkHooks) => {
   const holder = o.holder ?? `${hostname()}#${process.pid}`, log = o.log ?? (() => undefined);
   let ran = 0;
   const idle = () => new Promise((r) => setTimeout(r, o.idleMs ?? 5000));
@@ -108,11 +122,17 @@ export const work = async (s: DocStore, channel: string, o: {vp: string[]; cwd: 
     log(`job ${j.id} attempt ${j.attempts}: vp ${j.argv.join(' ')}`);
     const ac = new AbortController();
     const beat = setInterval(async () => { if (!(await renew(s, channel, j.id, holder).catch(() => true))) ac.abort(); }, LEASE_MS / 4);
-    const r = await runVp(j.argv, {vp: o.vp, cwd: o.cwd, agentRun: true, signal: ac.signal, timeoutMs: j.timeoutMs ?? JOB_TIMEOUT_MS}).catch((e) => ({code: null, out: String(e), ms: 0}));
+    const started = Date.now();
+    let r: {code: number | null; out: string; ms: number}, extra: Partial<Job> = {};
+    try {
+      await o.before?.(j);
+      r = await runVp(j.argv, {vp: o.vp, cwd: o.cwd, agentRun: true, signal: ac.signal, timeoutMs: j.timeoutMs ?? JOB_TIMEOUT_MS});
+      if (r.code === 0 && o.after) extra = await o.after(j);
+    } catch (e) { r = {code: null, out: `harness: ${(e as Error).message}`, ms: Date.now() - started}; }
     clearInterval(beat);
     let after: Job | undefined;
     for (let i = 0; ; i++) { // the result matters: retry a store blip; after that the lease runs out and the job reruns
-      try { after = await finish(s, channel, j.id, holder, {code: r.code, tail: r.out.slice(-4000), ms: r.ms}); break; }
+      try { after = await finish(s, channel, j.id, holder, {code: r.code, tail: r.out.slice(-4000), ms: r.ms, extra}); break; }
       catch (e) { log(`store error while saving job ${j.id}: ${(e as Error).message}`); if (i >= 4) break; await idle(); }
     }
     log(`job ${j.id} ${after ? after.status : 'dropped (cancelled or taken over)'} in ${(r.ms / 1000).toFixed(1)} s`);

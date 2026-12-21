@@ -7,6 +7,7 @@ import {join, relative, resolve} from 'node:path';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {channelInfo} from './channel';
 import {quoteWith, requestApproval} from './approvals';
+import {openSink, snapshotInputs} from './blobs';
 import {enqueue, getJob, listJobs} from './jobs';
 import {addLesson, formatLessons, recall} from './memory';
 import {agentMay, classify} from './policy';
@@ -79,6 +80,17 @@ const fileTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): P
   return {text: `wrote ${a.slug}/${a.file} (${Buffer.byteLength(a.text)} bytes)`, code: 0};
 };
 
+/** A cloud job carries the video folders its command names (blobs.ts); without HARNESS_BLOBS it can only run here. */
+export const cloudOptions = (channel: string, argv: string[], where?: 'any' | 'mac' | 'cloud') => {
+  if (!where || where === 'any') return {};
+  if (where === 'mac') return {where};
+  const sink = openSink();
+  if (!sink) throw new Error('cloud jobs need HARNESS_BLOBS (where their files travel); queue it without where, or ask the owner to set it up');
+  const info = channelInfo(channel);
+  const dirs = argv.filter((x) => /^[a-z0-9][a-z0-9-]*$/.test(x) && existsSync(join(info.videos, x))).map((x) => relative(channel, join(info.videos, x)));
+  return {where, prepare: async (id: string) => ({inputs: await snapshotInputs(sink, channel, info.id, id, dirs)})};
+};
+
 const ok = (text: string): Result => ({text, code: 0});
 const no = (text: string): Result => ({text, code: 1});
 
@@ -93,7 +105,7 @@ const custom = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Pro
   }
   if (!s) return no('the shared store is off for this run (no HARNESS_STORE), so jobs, approvals and memory are unavailable');
   if (t.custom === 'job_start') {
-    const {job, existing} = await enqueue(s, ch, a.argv, {by: o.engine, run: o.run});
+    const {job, existing} = await enqueue(s, ch, a.argv, {by: o.engine, run: o.run, ...cloudOptions(o.channel, a.argv, a.where)});
     return ok(`${existing ? 'Already queued' : 'Queued'}: job ${job.id} (${job.status}). Check it later with job_status; do not wait in a loop.`);
   }
   if (t.custom === 'job_status') {
