@@ -7,7 +7,7 @@ import {closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, r
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {engineCall, writeFiles, type EngineId} from './engines';
+import {engineCall, writeFiles, type EngineId, type McpCommand} from './engines';
 import {stepPrompt, type Picks, type StepId} from './steps';
 import {absoluteStoreSpec} from './store';
 import {Trace} from './trace';
@@ -97,15 +97,16 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
-  const written: string[] = [], made: string[] = [];
+  const written: {p: string; before?: string}[] = [], made: string[] = [];
   for (const [rel, text] of Object.entries(files)) {
-    const p = join(channel, rel);
-    if (existsSync(p) && !readFileSync(p, 'utf8').includes('"harness-managed"')) continue; // the owner's own file: leave it
+    const p = join(channel, rel), before = existsSync(p) ? readFileSync(p, 'utf8') : undefined;
+    if (before !== undefined && !before.includes('"harness-managed"')) continue; // the owner's own file: leave it
     if (!existsSync(dirname(p))) made.push(dirname(p));
-    mkdirSync(dirname(p), {recursive: true}); writeFileSync(p, text); written.push(p);
+    mkdirSync(dirname(p), {recursive: true}); writeFileSync(p, text); written.push({p, before});
   }
   return () => {
-    for (const p of written) rmSync(p, {force: true});
+    // a studio lead's file (harness attach) goes back as it was; ours goes
+    for (const w of written) if (w.before !== undefined) writeFileSync(w.p, w.before); else rmSync(w.p, {force: true});
     for (const d of made) { try { if (!readdirSync(d).length) rmdirSync(d); } catch { /* not empty or gone */ } } // leave no empty .agents/
     rmSync(lock, {force: true});
   };
@@ -128,15 +129,19 @@ export const engineEnv = <T extends Record<string, string | undefined>>(env: T):
   return out as T;
 };
 
+/** The harness tool server as an engine starts it: everything it needs is in its environment (Codex gives a minimal one). */
+export const serveCommand = (o: {engine: EngineId; channel: string; vp?: string; env?: Record<string, string>; storeSpec?: string; traceFile: string; run: string}): McpCommand => {
+  const store = o.storeSpec ? absoluteStoreSpec(o.storeSpec) : absoluteStoreSpec();
+  const vpRootDir = vpRoot((o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean), o.channel);
+  return {command: process.execPath, args: [HARNESS_CLI, 'serve'],
+    env: {...engineEnv(o.env ?? {}), ...(vpRootDir ? {HARNESS_VP_ROOT: vpRootDir} : {}), HARNESS_CHANNEL: o.channel, HARNESS_TRACE: o.traceFile, HARNESS_RUN: o.run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
+};
+
 export const runStep = async (o: StepOptions): Promise<StepRun> => {
   const run = newRunId(), dir = join(o.runsDir ?? join(o.channel, '.harness', 'runs'), run);
   mkdirSync(dir, {recursive: true});
   const traceFile = join(dir, 'trace.jsonl'), trace = new Trace(traceFile, run);
-  const store = o.storeSpec ? absoluteStoreSpec(o.storeSpec) : absoluteStoreSpec();
-  // engines start the tool server with their own environment (Codex: a minimal one): hand it the skills folder
-  const vpRootDir = vpRoot((o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean), o.channel);
-  const mcp = {command: process.execPath, args: [HARNESS_CLI, 'serve'],
-    env: {...engineEnv(o.env ?? {}), ...(vpRootDir ? {HARNESS_VP_ROOT: vpRootDir} : {}), HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
+  const mcp = serveCommand({engine: o.engine, channel: o.channel, vp: o.vp, env: o.env, storeSpec: o.storeSpec, traceFile, run});
   const call = engineCall(o.engine, mcp, stepPrompt(o.step, o.slug, o.picks), dir, o.model);
   writeFiles(call);
   // agy reads MCP servers only from <workspace>/.agents/mcp_config.json: one agy run per channel at a time holds it

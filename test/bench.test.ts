@@ -107,6 +107,13 @@ test('runStep: agy\'s workspace config is placed for the run and removed after; 
   mkdirSync(join(dir, '.agents'), {recursive: true}); writeFileSync(cfg, '{"mcpServers": {"mine": {}}}');
   await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probe]});
   assert.equal(readFileSync(cfg, 'utf8'), '{"mcpServers": {"mine": {}}}', 'never overwrites the owner\'s file');
+  // a studio lead's harness file (harness attach) is put back as it was, not deleted under the lead
+  writeFileSync(cfg, '{"harness-managed": true, "mcpServers": {"vp": {"command": "lead"}}}');
+  const probeRun = join(dir, 'probe-run.mjs');
+  writeFileSync(probeRun, `import {readFileSync} from 'node:fs'; console.log(JSON.stringify({event: 'result', result: {status: readFileSync('.agents/mcp_config.json', 'utf8').includes('"lead"') ? 'STALE' : 'SUCCESS', usage: {}}}));`);
+  const r2 = await runStep({engine: 'agy', step: 'smoke', slug: 'demo', channel: dir, binOverride: [process.execPath, probeRun]});
+  assert.equal(r2.ok, true, 'the run had its own server');
+  assert.equal(readFileSync(cfg, 'utf8'), '{"harness-managed": true, "mcpServers": {"vp": {"command": "lead"}}}');
 });
 
 test('runStep: a hung engine is stopped and the run says it timed out', async () => {

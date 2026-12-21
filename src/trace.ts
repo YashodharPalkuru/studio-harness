@@ -33,7 +33,7 @@ export type TraceSummary = {runs: number; calls: number; failed: number; ms: num
 export const summarize = (events: TraceEvent[]): TraceSummary => {
   const s: TraceSummary = {runs: 0, calls: 0, failed: 0, ms: 0, runMs: 0, tokens: {input: 0, output: 0, cached: 0}, usd: 0, unpriced: 0, byTool: {}};
   for (const e of events) {
-    if (e.t === 'run-start') { s.runs++; s.engine = e.engine; s.step = e.step; s.slug = e.slug; }
+    if (e.t === 'run-start') { s.runs++; s.engine = e.engine; s.step = e.step; s.slug = e.slug; if (e.step === 'lead') s.unmeasured = 1; } // a studio lead: its cost is in the studio's ledger
     if (e.t === 'run-end') {
       s.ok = e.ok; s.runMs += e.ms;
       if (!e.usage) s.unmeasured = (s.unmeasured ?? 0) + 1;
