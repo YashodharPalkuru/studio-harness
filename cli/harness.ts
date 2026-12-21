@@ -3,6 +3,8 @@
  * harness run <step> <slug> --engine claude|codex|agy --channel <dir> [--model m] [--vp ...] [--dry]   one step on one engine
  * harness eval <set.json> [--json]                                                     does the scorer agree with the owner?
  * harness trace <file.jsonl> [--json]                                                   what a run did
+ * harness runs --channel <dir> [--json]                                                 every run: engine, step, result, time, tokens, cost
+ * harness engines setup agy                                                             once per machine: register the harness with agy
  *
  * Owner commands (all take --channel <dir>; the store is HARNESS_STORE, default <channel>/.harness/store):
  * harness approvals [--all]              what agents asked for        harness approve <id> [--again] | deny <id> ["note"]
@@ -12,12 +14,12 @@
  * harness memory retire <id>             stop using a lesson          harness policy <vp args...>   what an agent may do with it
  * harness store init                     create the DynamoDB table (HARNESS_STORE=dynamo:<table>[@region])
  */
-import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync} from 'node:fs';
+import {spawn, spawnSync} from 'node:child_process';
+import {existsSync, mkdirSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
-import {engineCall, isEngine, writeFiles, ENGINES} from '../src/engines';
+import {engineCall, engineSetup, isEngine, writeFiles, ENGINES} from '../src/engines';
 import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
 import {approve, denyApproval, listApprovals} from '../src/approvals';
 import {channelInfo} from '../src/channel';
@@ -28,6 +30,10 @@ import {createServer} from '../src/server';
 import {absoluteStoreSpec, openStore} from '../src/store';
 import {isStep, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
+import {priceUsage, UsageParser, type Prices} from '../src/usage';
+
+/** Optional USD prices per million tokens for engines that report no cost: <channel>/.harness/prices.json {"model": {"input", "output", "cached"}}. */
+const loadPrices = (channel: string): Prices => { try { return JSON.parse(readFileSync(join(channel, '.harness', 'prices.json'), 'utf8')) as Prices; } catch { return {}; } };
 
 const USAGE = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0].replace(/^\/\*\*\n/, '').replace(/^ \* ?/gm, '');
 const die = (m: string): never => { console.error(`harness: ${m}`); process.exit(2); };
@@ -66,12 +72,16 @@ if (cmd === 'serve') {
   if (dry) { console.log(JSON.stringify({run, bin: call.bin, args: call.args, files: Object.keys(call.files)}, null, 2)); process.exit(0); }
   trace.write({t: 'run-start', engine, step, slug});
   const t0 = Date.now();
-  const child = spawn(call.bin, call.args, {cwd: channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, VP_AGENT_RUN: '1'}});
-  child.stdout.pipe(process.stdout);
+  const child = spawn(call.bin, call.args, {cwd: channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...call.env, VP_AGENT_RUN: '1'}});
+  const parser = new UsageParser(engine as 'claude');
+  child.stdout.on('data', (b: Buffer) => { process.stdout.write(b); parser.write(b.toString()); });
   const code: number = await new Promise((r) => { child.on('close', (c) => r(c ?? 1)); child.on('error', (e) => { console.error(e.message); r(127); }); });
-  trace.write({t: 'run-end', ok: code === 0, ms: Date.now() - t0, note: `exit ${code}`});
-  console.error(`harness: run ${run} ${code === 0 ? 'done' : `failed (exit ${code})`}; trace ${traceFile}`);
-  process.exit(code);
+  const u = parser.end(), modelName = u.model ?? model, usd = priceUsage(u, loadPrices(channel), modelName);
+  const ok = code === 0 && !u.error;
+  trace.write({t: 'run-end', ok, ms: Date.now() - t0, note: u.error ?? `exit ${code}`,
+    usage: {...(u.session ? {session: u.session} : {}), ...(modelName ? {model: modelName} : {}), input: u.input, output: u.output, cached: u.cached, turns: u.turns, ...(usd !== undefined ? {usd} : {})}});
+  console.error(`harness: run ${run} ${ok ? 'done' : `failed (${u.error ?? `exit ${code}`})`}; trace ${traceFile}`);
+  process.exit(ok ? 0 : code || 1);
 } else if (cmd === 'eval') {
   const json = bool('json');
   const file = rest.find((a) => !a.startsWith('--')) ?? die('eval <set.json>');
@@ -88,8 +98,28 @@ if (cmd === 'serve') {
   const s = summarize(readTrace(rest.find((a) => !a.startsWith('--')) ?? die('trace <file>')));
   if (json) console.log(JSON.stringify(s, null, 2));
   else {
-    console.log(`${s.runs} run(s), ${s.calls} tool calls, ${s.failed} failed, ${(s.ms / 1000).toFixed(1)} s in tools`);
+    console.log(`${s.runs} run(s)${s.engine ? ` ${s.engine} ${s.step} ${s.slug}` : ''}${s.ok === undefined ? '' : s.ok ? ' ok' : ' FAILED'}, ${(s.runMs / 1000).toFixed(0)} s; ${s.calls} tool calls, ${s.failed} failed, ${(s.ms / 1000).toFixed(1)} s in tools`);
+    console.log(`  tokens in ${s.tokens.input}, out ${s.tokens.output}, cached ${s.tokens.cached}; cost ${s.unpriced ? 'unpriced' : `$${s.usd.toFixed(4)}`}`);
     for (const [t, b] of Object.entries(s.byTool).sort((a, b) => b[1].calls - a[1].calls)) console.log(`  ${t.padEnd(16)} ${b.calls} calls, ${b.failed} failed, ${(b.ms / 1000).toFixed(1)} s`);
+  }
+} else if (cmd === 'engines') {
+  const engine = argv[2] ?? die('engines setup claude|codex|agy');
+  if (argv[1] !== 'setup' || !isEngine(engine)) die('engines setup claude|codex|agy');
+  const steps = engineSetup(engine as 'agy', fileURLToPath(new URL('./harness.mjs', import.meta.url)));
+  if (!steps.length) console.log(`${engine}: nothing to set up; each run passes the harness itself`);
+  for (const st of steps) {
+    console.log(`$ ${st.bin} ${st.args.join(' ')}`);
+    const r = spawnSync(st.bin, st.args, {stdio: 'inherit'});
+    if (r.status !== 0) process.exit(r.status ?? 1);
+  }
+} else if (cmd === 'runs') {
+  const json = bool('json'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.');
+  const dir = join(channel, '.harness', 'runs');
+  const rows = (existsSync(dir) ? readdirSync(dir).sort() : []).map((r) => ({run: r, ...summarize(readTrace(join(dir, r, 'trace.jsonl')))})).filter((r) => r.runs);
+  if (json) console.log(JSON.stringify(rows, null, 2));
+  else {
+    if (!rows.length) console.log('no runs yet');
+    for (const r of rows) console.log(`${r.run}  ${(r.engine ?? '').padEnd(6)} ${(r.step ?? '').padEnd(14)} ${(r.slug ?? '').padEnd(16)} ${r.ok === undefined ? 'running' : r.ok ? 'ok     ' : 'failed '} ${String(Math.round(r.runMs / 1000)).padStart(5)} s  ${String(r.calls).padStart(3)} calls  ${String(r.tokens.input + r.tokens.output).padStart(9)} tok  ${r.unpriced ? 'unpriced' : `$${r.usd.toFixed(3)}`}`);
   }
 } else if (['approvals', 'approve', 'deny', 'jobs', 'memory', 'policy', 'store'].includes(cmd)) {
   await owner(cmd);
@@ -112,7 +142,7 @@ async function owner(cmd: string) {
   if (cmd === 'approvals') {
     const xs = await listApprovals(s, ch, all ? undefined : 'pending');
     if (!xs.length) console.log(all ? 'no approvals' : 'nothing waiting for you');
-    for (const a of xs) console.log(`${a.id}  ${a.status.padEnd(8)} ${String(a.risk).padEnd(8)} ${a.kind === 'vp' ? `vp ${a.argv!.join(' ')}` : 'lesson'}  ${day(a.at)}\n    ${a.reason}${a.result ? `\n    exit ${a.result.code}` : ''}`);
+    for (const a of xs) console.log(`${a.id}  ${a.status.padEnd(8)} ${String(a.risk).padEnd(8)} ${a.kind === 'vp' ? `vp ${a.argv!.join(' ')}` : 'lesson'}  ${day(a.at)}\n    ${a.reason}${a.quote ? `\n    estimate: ${a.quote.split('\n').slice(-3).join(' / ')}` : ''}${a.result ? `\n    exit ${a.result.code}` : ''}`);
     return;
   }
   if (cmd === 'approve' || cmd === 'deny') {
