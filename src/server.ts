@@ -140,7 +140,9 @@ export const callTool = async (o: ServerOptions, t: ToolDef, a: Record<string, a
   try { r = t.vp ? await runVp(o, t.vp(a)) : t.custom ? await custom(o, t, a) : await fileTool(o, t, a); }
   catch (e) { error = (e as Error).message; r = {text: error, code: null}; }
   o.trace?.write({t: 'tool', tool: t.name, args: a.text !== undefined ? {...a, text: `<${String(a.text).length} chars>`} : a,
-    ok: r.code === 0, code: r.code, ms: Date.now() - t0, outBytes: Buffer.byteLength(r.text), ...(error ? {error} : {})});
+    ok: r.code === 0, code: r.code, ms: Date.now() - t0, outBytes: Buffer.byteLength(r.text),
+    // a failed call keeps the end of its message (what went wrong); a successful one keeps only its size
+    ...(error ? {error} : r.code !== 0 ? {error: r.text.trim().slice(-300)} : {})});
   return r;
 };
 

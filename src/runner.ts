@@ -38,6 +38,23 @@ export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
   return out;
 };
 
+/**
+ * The model a finished Codex run used, from Codex's own session file ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-*<id>.jsonl):
+ * `codex exec --json` does not print it. Only today's and yesterday's folders are searched.
+ */
+export const codexSessionModel = (session: string, home = process.env.CODEX_HOME ?? join(homedir(), '.codex')): string | undefined => {
+  if (!/^[\w-]+$/.test(session)) return undefined;
+  for (const back of [0, 1]) {
+    const d = new Date(Date.now() - back * 86400_000), dir = join(home, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    let files: string[] = [];
+    try { files = readdirSync(dir).filter((f) => f.includes(session) && f.endsWith('.jsonl')); } catch { continue; }
+    for (const f of files) {
+      try { const m = /"model"\s*:\s*"([^"]+)"/.exec(readFileSync(join(dir, f), 'utf8').slice(0, 256 * 1024)); if (m) return m[1]; } catch { /* unreadable: try the next */ }
+    }
+  }
+  return undefined;
+};
+
 /** The model Codex uses when none is named: `model = "..."` in $CODEX_HOME/config.toml (default ~/.codex). */
 export const codexDefaultModel = (home = process.env.CODEX_HOME ?? join(homedir(), '.codex')): string | undefined => {
   let text: string;
@@ -115,7 +132,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   release?.();
   if (timedOut) parser.u.error = `timed out after ${Math.round((o.timeoutMs ?? 3600_000) / 60_000)} min`;
   const ms = Date.now() - t0; // the engine's time, before any price lookup
-  const u = parser.end(), model = u.model ?? o.model ?? (o.engine === 'codex' ? codexDefaultModel() : undefined);
+  const u = parser.end(), model = u.model ?? o.model ?? (o.engine === 'codex' ? (u.session && codexSessionModel(u.session)) || codexDefaultModel() : undefined);
   const vp = (o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean);
   const prices = [loadPrices(o.pricesFrom ?? o.channel), u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}];
   const usd = priceUsage(u, prices, model);

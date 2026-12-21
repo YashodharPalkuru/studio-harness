@@ -67,3 +67,15 @@ test('codex default model: a chosen profile\'s model wins', async () => {
   writeFileSync(join(d, 'config.toml'), 'model = "gpt-6.2-sol"\nprofile = "nomodel"\n[profiles.nomodel]\nx = 1\n');
   assert.equal(codexDefaultModel(d), 'gpt-6.2-sol');
 });
+
+test('codex session model: read from Codex\'s own session file for the run', async () => {
+  const {mkdtempSync, mkdirSync, writeFileSync} = await import('node:fs'), {tmpdir} = await import('node:os'), {join} = await import('node:path');
+  const {codexSessionModel} = await import('../src/runner');
+  const home = mkdtempSync(join(tmpdir(), 'codex-')), d = new Date();
+  const dir = join(home, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, 'rollout-2026-12-22T00-03-30-01a299e1-0f17.jsonl'), '{"type":"session_meta","payload":{"id":"01a299e1-0f17"}}\n{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}\n');
+  assert.equal(codexSessionModel('01a299e1-0f17', home), 'gpt-6.3-astra');
+  assert.equal(codexSessionModel('nope', home), undefined);
+  assert.equal(codexSessionModel('../x', home), undefined);
+});
