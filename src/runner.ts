@@ -30,14 +30,18 @@ export const vpPrices = async (vp: string[], cwd: string): Promise<Prices> => {
   try {
     const j = JSON.parse(r.out.slice(r.out.indexOf('{'))) as {prices?: {model: string; input: number; cachedInput?: number; output: number}[]};
     for (const p of j.prices ?? []) out[p.model] = {input: p.input, output: p.output, ...(p.cachedInput !== undefined ? {cached: p.cachedInput} : {})};
-  } catch { /* an older vp without --json: runs stay unpriced */ }
-  vpPriceCache.set(k, out);
+    if (r.code === 0) vpPriceCache.set(k, out); // a failed lookup is tried again on the next run
+  } catch { /* vp failed or is too old for --json: this run stays unpriced */ }
   return out;
 };
 
 /** The model Codex uses when none is named: `model = "..."` in $CODEX_HOME/config.toml (default ~/.codex). */
 export const codexDefaultModel = (home = process.env.CODEX_HOME ?? join(homedir(), '.codex')): string | undefined => {
-  try { return /^\s*model\s*=\s*"([^"]+)"/m.exec(readFileSync(join(home, 'config.toml'), 'utf8'))?.[1]; } catch { return undefined; }
+  try {
+    const top = readFileSync(join(home, 'config.toml'), 'utf8').split(/^\s*\[/m)[0]; // keys before the first [table]
+    const m = /^\s*model\s*=\s*(?:"([^"]+)"|'([^']+)')/m.exec(top);
+    return m ? m[1] ?? m[2] : undefined;
+  } catch { return undefined; }
 };
 
 export type StepRun = {run: string; ok: boolean; code: number; ms: number; usage: Usage; usd?: number; model?: string; trace: string; dir: string};
@@ -99,7 +103,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   if (timedOut) parser.u.error = `timed out after ${Math.round((o.timeoutMs ?? 3600_000) / 60_000)} min`;
   const u = parser.end(), model = u.model ?? o.model ?? (o.engine === 'codex' ? codexDefaultModel() : undefined);
   const vp = (o.vp ?? process.env.HARNESS_VP ?? 'vp').split(/\s+/).filter(Boolean);
-  const prices = {...(u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}), ...loadPrices(o.channel)};
+  const prices = [loadPrices(o.channel), u.usd === undefined && model ? await vpPrices(vp, o.channel) : {}];
   const usd = priceUsage(u, prices, model);
   const ok = code === 0 && !u.error, ms = Date.now() - t0;
   trace.write({t: 'run-end', ok, ms, note: u.error ?? `exit ${code}`,

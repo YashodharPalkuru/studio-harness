@@ -38,8 +38,13 @@ test('bench: fresh copies per engine, scored, stored; scoreboard and the drop ga
   const suite = Suite.parse({name: 'shots-basic', step: 'shots', engines: ['claude', 'codex'], topics: [{slug: 'demo'}], keep: ['brief.md'],
     scorer: {vp: ['helper', 'critic', '{slug}', 'score it']}, dropLimit: 1});
   const fakeRun: Parameters<typeof runBench>[0]['run'] = async (o) => {
-    assert.match(readFileSync(join(channelInfo(dir).videos, o.slug, 'brief.md'), 'utf8'), /jet blades/, 'the topic\'s inputs are copied');
-    assert.equal(existsSync(join(channelInfo(dir).videos, o.slug, 'picks.json')), false, 'only the kept files');
+    assert.notEqual(o.channel, dir, 'each run gets its own channel copy');
+    assert.match(readFileSync(join(channelInfo(o.channel).videos, o.slug, 'brief.md'), 'utf8'), /jet blades/, 'the topic\'s inputs are copied');
+    assert.equal(existsSync(join(channelInfo(o.channel).videos, o.slug, 'picks.json')), false, 'only the kept files');
+    assert.equal(existsSync(join(channelInfo(dir).videos, o.slug)), false, 'the owner\'s channel gets no bench folders');
+    const y = readFileSync(join(o.channel, 'channel.yaml'), 'utf8');
+    assert.match(y, new RegExp(`research: ${o.engine === 'claude' ? 'default' : o.engine}`), 'research helper runs on the engine under test');
+    assert.match(y, /handle: "?@fixture-channel/, 'the rest of channel.yaml is kept');
     return {run: `r-${o.engine}`, ok: true, code: 0, ms: 1000, usage: {input: 10, output: 5, cached: 0, turns: 1}, usd: 0.02, trace: '', dir: ''};
   };
   process.env.FAKE_VP_SCORES = JSON.stringify({claude: 8, codex: 6});

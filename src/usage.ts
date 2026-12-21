@@ -76,11 +76,23 @@ export class UsageParser {
 
 export const parseUsage = (stdout: string, engine: EngineId): Usage => { const p = new UsageParser(engine); p.write(stdout); return p.end(); };
 
+/**
+ * A model's price: exact name, then a whole-name pattern, then the longest name prefix (vp agents --json gives its
+ * table as regex sources, matched end to end so `gpt-6.2-sol` never prices `gpt-6.2-sol-mini`).
+ */
+export const priceFor = (model: string, prices: Prices) => {
+  if (prices[model]) return prices[model];
+  const whole = Object.entries(prices).find(([k]) => { try { return new RegExp(`^(?:${k})$`).test(model); } catch { return false; } });
+  if (whole) return whole[1];
+  const pre = Object.keys(prices).filter((k) => model.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  return pre ? prices[pre] : undefined;
+};
+
 /** USD for a run: the engine's own figure when it gives one, else tokens x the price table, else undefined (unpriced). */
-export const priceUsage = (u: Usage, prices: Prices = {}, model = u.model): number | undefined => {
+export const priceUsage = (u: Usage, prices: Prices | Prices[] = {}, model = u.model): number | undefined => {
   if (u.usd !== undefined) return u.usd;
-  // exact name, then a name prefix, then a pattern (vp agents --json gives its price table as regex sources)
-  const p = model && (prices[model] ?? Object.entries(prices).find(([k]) => model.startsWith(k))?.[1] ?? Object.entries(prices).find(([k]) => { try { return new RegExp(k).test(model); } catch { return false; } })?.[1]);
+  // several tables: the first that prices the model wins (the owner's prices.json before vp's table)
+  const p = model ? (Array.isArray(prices) ? prices : [prices]).map((t) => priceFor(model, t)).find(Boolean) : undefined;
   if (!p) return undefined;
   const cachedPrice = p.cached ?? p.input;
   return ((u.input - u.cached) * p.input + u.cached * cachedPrice + u.output * p.output) / 1e6;
