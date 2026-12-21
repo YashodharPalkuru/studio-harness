@@ -2,6 +2,8 @@
  * harness serve --channel <dir> [--vp "<vp command>"] [--trace <file>] [--run <id>]   the MCP server on stdio
  * harness run <step> <slug> --engine claude|codex|agy --channel <dir> [--model m] [--vp ...] [--dry]   one step on one engine
  * harness eval <set.json> [--json]                                                     does the scorer agree with the owner?
+ * harness bench <suite.json> --channel <dir> [--vp ...]                                 the suite on every engine; exit 1 on a score drop
+ * harness scoreboard [suite] --channel <dir> [--json]                                   scores by suite, engine, model, platform version
  * harness trace <file.jsonl> [--json]                                                   what a run did
  * harness runs --channel <dir> [--json]                                                 every run: engine, step, result, time, tokens, cost
  * harness engines setup agy                                                             once per machine: register the harness with agy
@@ -14,26 +16,24 @@
  * harness memory retire <id>             stop using a lesson          harness policy <vp args...>   what an agent may do with it
  * harness store init                     create the DynamoDB table (HARNESS_STORE=dynamo:<table>[@region])
  */
-import {spawn, spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, readdirSync, readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
-import {engineCall, engineSetup, isEngine, writeFiles, ENGINES} from '../src/engines';
+import {engineCall, engineSetup, isEngine, ENGINES} from '../src/engines';
+import {gate, listScores, runBench, scoreboard, Suite} from '../src/bench';
 import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
+import {HARNESS_CLI, runStep} from '../src/runner';
 import {approve, denyApproval, listApprovals} from '../src/approvals';
 import {channelInfo} from '../src/channel';
 import {cancelJob, enqueue, listJobs, work} from '../src/jobs';
 import {addLesson, listLessons, setLessonStatus} from '../src/memory';
 import {classify} from '../src/policy';
 import {createServer} from '../src/server';
-import {absoluteStoreSpec, openStore} from '../src/store';
+import {openStore} from '../src/store';
 import {isStep, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
-import {priceUsage, UsageParser, type Prices} from '../src/usage';
-
-/** Optional USD prices per million tokens for engines that report no cost: <channel>/.harness/prices.json {"model": {"input", "output", "cached"}}. */
-const loadPrices = (channel: string): Prices => { try { return JSON.parse(readFileSync(join(channel, '.harness', 'prices.json'), 'utf8')) as Prices; } catch { return {}; } };
 
 const USAGE = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0].replace(/^\/\*\*\n/, '').replace(/^ \* ?/gm, '');
 const die = (m: string): never => { console.error(`harness: ${m}`); process.exit(2); };
@@ -60,28 +60,31 @@ if (cmd === 'serve') {
   if (!isEngine(engine)) die(`--engine: one of ${ENGINES.join(', ')}`);
   if (!step || !isStep(step)) die(`step: one of ${Object.keys(STEPS).join(', ')}`);
   if (!slug) die('a video slug');
-  const run = newRun(), dir = join(channel, '.harness', 'runs', run);
-  mkdirSync(dir, {recursive: true});
-  const traceFile = join(dir, 'trace.jsonl'), trace = new Trace(traceFile, run);
-  const self = fileURLToPath(new URL('./harness.mjs', import.meta.url));
-  const mcp = {command: process.execPath, args: [self, 'serve'],
-    env: {HARNESS_CHANNEL: channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: engine,
-      ...(vp ? {HARNESS_VP: vp} : {}), ...(process.env.HARNESS_STORE ? {HARNESS_STORE: absoluteStoreSpec()!} : {})}};
-  const call = engineCall(engine as 'claude', mcp, stepPrompt(step as keyof typeof STEPS, slug), dir, model);
-  writeFiles(call);
-  if (dry) { console.log(JSON.stringify({run, bin: call.bin, args: call.args, files: Object.keys(call.files)}, null, 2)); process.exit(0); }
-  trace.write({t: 'run-start', engine, step, slug});
-  const t0 = Date.now();
-  const child = spawn(call.bin, call.args, {cwd: channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...call.env, VP_AGENT_RUN: '1'}});
-  const parser = new UsageParser(engine as 'claude');
-  child.stdout.on('data', (b: Buffer) => { process.stdout.write(b); parser.write(b.toString()); });
-  const code: number = await new Promise((r) => { child.on('close', (c) => r(c ?? 1)); child.on('error', (e) => { console.error(e.message); r(127); }); });
-  const u = parser.end(), modelName = u.model ?? model, usd = priceUsage(u, loadPrices(channel), modelName);
-  const ok = code === 0 && !u.error;
-  trace.write({t: 'run-end', ok, ms: Date.now() - t0, note: u.error ?? `exit ${code}`,
-    usage: {...(u.session ? {session: u.session} : {}), ...(modelName ? {model: modelName} : {}), input: u.input, output: u.output, cached: u.cached, turns: u.turns, ...(usd !== undefined ? {usd} : {})}});
-  console.error(`harness: run ${run} ${ok ? 'done' : `failed (${u.error ?? `exit ${code}`})`}; trace ${traceFile}`);
-  process.exit(ok ? 0 : code || 1);
+  if (dry) {
+    const call = engineCall(engine as 'claude', {command: process.execPath, args: [HARNESS_CLI, 'serve'], env: {HARNESS_CHANNEL: channel}}, stepPrompt(step as keyof typeof STEPS, slug), '<run dir>', model);
+    console.log(JSON.stringify({bin: call.bin, args: call.args, files: Object.keys(call.files), env: call.env}, null, 2)); process.exit(0);
+  }
+  const r = await runStep({engine: engine as 'claude', step: step as keyof typeof STEPS, slug, channel, model, vp: vp ? vpArgv(vp).join(' ') : undefined, onOut: (x) => process.stdout.write(x)});
+  console.error(`harness: run ${r.run} ${r.ok ? 'done' : `failed (${r.usage.error ?? `exit ${r.code}`})`}; trace ${r.trace}`);
+  process.exit(r.ok ? 0 : r.code || 1);
+} else if (cmd === 'bench') {
+  const channel = resolve(flag('channel') ?? die('--channel <dir>')), vp = vpArgv(flag('vp')), json = bool('json');
+  const file = argv[1] ?? die('bench <suite.json>');
+  const suite = Suite.parse(JSON.parse(readFileSync(file, 'utf8')));
+  const store = await openStore(channel), ch = channelInfo(channel).id;
+  const batch = await runBench({store, channel, vp, suite, log: (m) => console.error(m)});
+  const g = gate(batch, await listScores(store, ch, suite.name), suite.dropLimit);
+  if (json) console.log(JSON.stringify({batch, gate: g}, null, 2));
+  else for (const x of g) console.log(`${x.pass ? 'PASS' : 'DROP'}  ${x.engine}: ${x.now.toFixed(2)}${x.before !== undefined ? ` (before ${x.before.toFixed(2)})` : ' (first batch)'}`);
+  process.exit(g.every((x) => x.pass) ? 0 : 1);
+} else if (cmd === 'scoreboard') {
+  const channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), json = bool('json'), suite = argv[1];
+  const rows = scoreboard(await listScores(await openStore(channel), channelInfo(channel).id, suite));
+  if (json) console.log(JSON.stringify(rows, null, 2));
+  else {
+    if (!rows.length) console.log('no scores yet: run harness bench <suite.json>');
+    for (const r of rows) console.log(`${r.suite.padEnd(14)} ${r.engine.padEnd(6)} ${(r.model || 'default').padEnd(18)} ${(r.platform || '').padEnd(16)} ${String(r.ok).padStart(2)}/${r.n} ok  mean ${r.mean?.toFixed(2) ?? '-'}  min ${r.min ?? '-'}  ${r.usd !== undefined ? `$${r.usd.toFixed(3)}` : 'unpriced'}  ${r.sec.toFixed(0)} s  ${r.last.slice(0, 16)}`);
+  }
 } else if (cmd === 'eval') {
   const json = bool('json');
   const file = rest.find((a) => !a.startsWith('--')) ?? die('eval <set.json>');
