@@ -18,8 +18,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Local S3 (s3rver) for the blob tests
+        run: |
+          mkdir -p /tmp/s3rv && cd /tmp/s3rv && npm init -y > /dev/null && npm i --no-audit --no-fund s3rver@3.7.1 > /dev/null
+          node -e "new (require('s3rver'))({port: 4569, address: '127.0.0.1', silent: true, directory: '/tmp/s3rv/data', configureBuckets: [{name: 'harness-test'}]}).run().then(() => console.log('s3rver up'))" &
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:4569 && break; sleep 1; done
       - run: npm run typecheck
       - run: npm test
+        env:
+          HARNESS_TEST_S3: http://127.0.0.1:4569
       - name: The CLI starts and every step builds a command line
         run: |
           node cli/harness.mjs help
@@ -38,3 +45,25 @@ jobs:
           node cli/harness.mjs jobs work --once --channel $ch --vp "$vp" | grep -q '1 job(s) run'
           node cli/harness.mjs memory add "Labels at least 80 px" --source owner --channel $ch
           node cli/harness.mjs memory --channel $ch | grep -q active
+
+  image:
+    # The cloud worker image builds on video-platform's own worker image at the pinned ref (docs/cloud.md).
+    runs-on: ubuntu-latest
+    env:
+      VP_REF: a1c730dedf95d99a8d096fc0657a7585983c243f
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: yashodharpalkuru/video-platform
+          ref: ${{ env.VP_REF }}
+          path: vp
+          sparse-checkout: worker
+      - run: docker build -t vp-worker:pinned vp/worker
+      - run: docker build -f docker/Dockerfile --build-arg BASE=vp-worker:pinned -t harness-worker .
+      - name: The image starts, has its tools, and refuses to run without settings
+        run: |
+          docker run --rm --entrypoint node harness-worker /harness/cli/harness.mjs help | grep -q 'jobs work'
+          docker run --rm --entrypoint sh harness-worker -c 'ffmpeg -version > /dev/null && git --version'
+          set +e; docker run --rm harness-worker 2> err.txt; code=$?; set -e
+          cat err.txt; test $code -eq 2 && grep -q 'CHANNEL_REPO is not set' err.txt

@@ -1,0 +1,7 @@
+node_modules
+.git
+.harness
+test
+suites
+docs
+*.md

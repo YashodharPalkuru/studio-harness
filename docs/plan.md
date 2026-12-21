@@ -11,7 +11,7 @@ Phases from the harness plan of 21 Dec 2026 (owner approved; full autonomy to bu
 | P4 | Eval suite and scoreboard per engine, skill and style version | built: `harness bench` (fresh copies, critic score, drop gate), `harness scoreboard` by engine, model, platform version |
 | P5 | Traces with tokens and cost, quote before paid media | built: usage from each engine's stream, `harness runs`, dry-run estimate on paid approvals |
 | P6 | One policy file per tool, approvals inbox | built: approvals run the command once, as the owner |
-| P7 | Cloud workers from the same queue | |
+| P7 | Cloud workers from the same queue | built: job files via S3 (`--where cloud`, `jobs fetch`), worker image on vp's worker image, Fargate setup + cost in docs/cloud.md; not yet run on real AWS |
 
 ## P0 facts (checked)
 - Claude Code 2.1.353 with `--mcp-config <file> --strict-mcp-config --tools ''` connects to `harness serve` and sees

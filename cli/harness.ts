@@ -11,7 +11,8 @@
  * Owner commands (all take --channel <dir>; the store is HARNESS_STORE, default <channel>/.harness/store):
  * harness approvals [--all]              what agents asked for        harness approve <id> [--again] | deny <id> ["note"]
  * harness jobs [--all]                   durable jobs                 harness jobs work [--once] [--machine mac|cloud]
- * harness jobs add <vp args...>          queue a long command         harness jobs cancel <id>
+ * harness jobs add <vp args...> [--where mac|cloud]   queue a long command   harness jobs cancel <id>
+ * harness jobs fetch <id>                a cloud job's outputs into the channel (HARNESS_BLOBS=s3://bucket/prefix)
  * harness memory [--all]                 lessons                      harness memory add "<text>" --source <s> [--tags a,b]
  * harness memory retire <id>             stop using a lesson          harness policy <vp args...>   what an agent may do with it
  * harness store init                     create the DynamoDB table (HARNESS_STORE=dynamo:<table>[@region])
@@ -26,10 +27,11 @@ import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
 import {HARNESS_CLI, runStep} from '../src/runner';
 import {approve, denyApproval, listApprovals} from '../src/approvals';
 import {channelInfo} from '../src/channel';
-import {cancelJob, enqueue, listJobs, work} from '../src/jobs';
+import {cancelJob, enqueue, getJob, listJobs, work} from '../src/jobs';
+import {collectOutputs, fileState, openSink, restore} from '../src/blobs';
 import {addLesson, listLessons, setLessonStatus} from '../src/memory';
 import {classify} from '../src/policy';
-import {createServer} from '../src/server';
+import {cloudOptions, createServer} from '../src/server';
 import {openStore} from '../src/store';
 import {isStep, stepPrompt, STEPS} from '../src/steps';
 import {readTrace, summarize, Trace} from '../src/trace';
@@ -124,7 +126,7 @@ if (cmd === 'serve') {
 } else die(`unknown command "${cmd}"\n${USAGE}`);
 
 async function owner(cmd: string) {
-  const all = bool('all'), once = bool('once'), again = bool('again'), source = flag('source'), tagsFlag = flag('tags'), machineFlag = flag('machine'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), vp = vpArgv(flag('vp'));
+  const all = bool('all'), once = bool('once'), again = bool('again'), whereFlag = flag('where'), source = flag('source'), tagsFlag = flag('tags'), machineFlag = flag('machine'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), vp = vpArgv(flag('vp'));
   const [, sub, ...args] = argv;
   if (cmd === 'policy') {
     const d = classify(argv.slice(1));
@@ -153,10 +155,27 @@ async function owner(cmd: string) {
   if (cmd === 'jobs') {
     if (sub === 'work') {
       const machine = (machineFlag ?? 'any') as 'mac' | 'cloud' | 'any';
-      const n = await work(s, ch, {vp, cwd: channel, once, machine, log: (m) => console.log(m)});
+      const sink = openSink();
+      let baseline = new Map<string, string>();
+      const n = await work(s, ch, {vp, cwd: channel, once, machine, log: (m) => console.log(m),
+        // Only a cloud worker (fresh checkout) restores a job's snapshot and sends outputs back; a local worker
+        // already has the files, and restoring there would overwrite edits made after the job was queued.
+        ...(sink && machine === 'cloud' ? {before: async (j) => { if (j.inputs) await restore(sink, channel, j.inputs, {clean: true}); baseline = fileState(channel); },
+          after: async (j) => ({outputs: await collectOutputs(sink, channel, ch, j.id, baseline)})} : {})});
       console.log(`${n} job(s) run`); return;
     }
-    if (sub === 'add') { const {job, existing} = await enqueue(s, ch, args, {by: 'owner'}); console.log(`${existing ? 'already queued' : 'queued'} ${job.id}`); return; }
+    if (sub === 'add') {
+      const {job, existing} = await enqueue(s, ch, args, {by: 'owner', ...cloudOptions(channel, args, whereFlag as 'any' | 'mac' | 'cloud' | undefined)});
+      console.log(`${existing ? 'already queued' : 'queued'} ${job.id}${job.inputs ? ` with ${job.inputs.files} input files` : ''}`); return;
+    }
+    if (sub === 'fetch') {
+      const j = await getJob(s, ch, args[0] ?? die('jobs fetch <id>')), sink = openSink();
+      if (!j) die(`no job ${args[0]}`);
+      if (!sink) die('HARNESS_BLOBS is not set: where the outputs are');
+      if (!j!.outputs?.files) { console.log(`job ${j!.id} (${j!.status}) has no outputs`); return; }
+      await restore(sink!, channel, j!.outputs!);
+      console.log(`fetched ${j!.outputs!.files} files (${(j!.outputs!.bytes / 1e6).toFixed(1)} MB)`); return;
+    }
     if (sub === 'cancel') { const j = await cancelJob(s, ch, args[0] ?? die('jobs cancel <id>')); console.log(j ? `${j.id} ${j.status}` : 'no such job'); return; }
     const js = (await listJobs(s, ch)).filter((j) => all || j.status === 'queued' || j.status === 'running');
     if (!js.length) console.log(all ? 'no jobs' : 'no queued or running jobs (--all for finished ones)');
