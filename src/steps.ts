@@ -9,7 +9,7 @@ export const STEPS: Record<StepId, string> = {
   smoke: 'Engine check, no creative work: call shot_cards with intent reveal and shot_card for its first card, then video_write notes.md with two lines: the next step video_status names, and the first reveal card\'s id.',
   facts: 'Do the Facts step as the skill says: the research helper (helper tool, job research, out facts-draft.md), check each fact\'s source, then video_write facts.md with numbered facts and their links. Unverified claims go in a separate list.',
   story: 'Do the Story step as the skill says: 3 scripts (the helper tool, job story, may draft them), every number checked against facts.md, the critic helper for a second look, fix what it names.',
-  shots: 'Do the Shots step as the skill says: shot lists for story.md from the shot cards (shot_cards, shot_card) and the style (style_list, library_scenes).',
+  shots: 'Do the Shots step as the skill says: shot lists for story.md from the shot cards (shot_cards, shot_card) and the style (style_list, library_scenes). Hold every shot that names a card to the rules video_check uses: a card made as a scene needs a "scene" name, unique per shot; the shot\'s words fit the card\'s length (about 2.5 words a second); at most maxPerVideo uses, never the same card twice in a row; the intent is one the card serves. A shot no card fits leaves card out.',
   'topic-to-shots': 'Take this video from its brief to a checked shot list: Facts, then Story, then Shots, each as skill video-explainer says for that step (call skill for each).',
 };
 export const isStep = (x: string): x is StepId => x in STEPS;
