@@ -9,7 +9,7 @@
  *     cache_creation_input_tokens, cache_read_input_tokens, output_tokens}, modelUsage:{<model>:{...}}}
  *   Codex exec --json (checked, 0.177.4): {type:"thread.started", thread_id}; per turn {type:"turn.completed",
  *     usage:{input_tokens (cached included), cached_input_tokens, output_tokens}}. No model, no cost.
- *   Antigravity: not checked yet (MCP setup failed first). Per-turn events named like "turn_complete" are summed.
+ *   Antigravity (checked, 1.6.1): totals from the final {event:"result"}; thinking tokens count as output.
  */
 import type {EngineId} from './engines';
 
@@ -56,18 +56,21 @@ export class UsageParser {
       if (type === 'turn.failed' || type === 'error') u.error = String(obj(e.error)?.message ?? e.message ?? 'the engine reported an error');
       return;
     }
-    // agy: events nest as {event: name, [name]: {...}}
-    const body = obj(e[type]) ?? e;
-    for (const k of ['conversationId', 'conversation_id', 'sessionId', 'session_id']) if (!u.session && typeof body[k] === 'string') u.session = body[k] as string;
-    if (!u.model && typeof body.model === 'string') u.model = body.model;
-    if (/^turn[._]?(complete|completed|end)$/i.test(type)) {
-      const x = obj(body.usage) ?? {};
-      u.turns++;
-      u.input += num(x.input_tokens) + num(x.inputTokens) + num(x.promptTokenCount);
-      u.output += num(x.output_tokens) + num(x.outputTokens) + num(x.candidatesTokenCount);
-      u.cached += num(x.cached_input_tokens) + num(x.cachedContentTokenCount);
+    // agy (checked, 1.6.1): {event:"init", conversation_id}; {event:"step_update", step_update:{..., usage}} per step;
+    // final {event:"result", result:{conversation_id, status, usage:{input_tokens (cache reads not included),
+    // output_tokens, thinking_tokens, cache_read_tokens, total_tokens}, denied_actions:[...]}}
+    if (type === 'init' && typeof e.conversation_id === 'string') u.session = e.conversation_id;
+    if (type === 'result') {
+      const r = obj(e.result) ?? {}, x = obj(r.usage) ?? {};
+      const read = num(x.cache_read_tokens);
+      u.input = num(x.input_tokens) + read; u.cached = read; u.output = num(x.output_tokens) + num(x.thinking_tokens);
+      u.turns = num(r.num_turns);
+      if (typeof r.conversation_id === 'string') u.session = r.conversation_id;
+      if (typeof r.model === 'string') u.model = r.model;
+      const denied = Array.isArray(r.denied_actions) ? r.denied_actions as Record<string, unknown>[] : [];
+      if (r.status && r.status !== 'SUCCESS') u.error = `agy ended with ${String(r.status)}`;
+      else if (denied.length) u.error = `agy denied ${denied.map((d) => String(d.display_name ?? d.action)).join(', ')}`;
     }
-    if (/^error$/i.test(type)) u.error = String(body.message ?? 'the engine reported an error');
   }
 }
 

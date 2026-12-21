@@ -22,14 +22,14 @@ test('codex gets the server as -c overrides with quoted TOML strings', () => {
 test('codex runs outside a git repo', () => {
   assert.ok(engineCall('codex', mcp, 'go', '/tmp/r').args.includes('--skip-git-repo-check'));
 });
-test('agy: no mcpServers in --settings (agy 1.6.1 refuses it); the run context goes in the environment; setup registers once', async () => {
-  const c = engineCall('agy', mcp, 'go', '/tmp/r');
+test('agy: servers in the workspace .agents/mcp_config.json (agy 1.6.1 refuses them in --settings); each tool allowed as mcp(vp/<tool>)', () => {
+  const c = engineCall('agy', mcp, 'go', '/tmp/r', 'gemini-4-carbon');
   const s = JSON.parse(c.files['/tmp/r/settings.agy.json']);
-  assert.equal(s.mcpServers, undefined); assert.deepEqual(s.permissions.allow, ['mcp__vp']);
-  assert.equal(c.env?.HARNESS_CHANNEL, '/ch "x"');
-  const {engineSetup} = await import('../src/engines');
-  assert.deepEqual(engineSetup('agy', '/h/cli/harness.mjs')[0].args.slice(0, 3), ['mcp', 'add', 'vp']);
-  assert.deepEqual(engineSetup('claude', '/h'), []);
+  assert.equal(s.mcpServers, undefined);
+  assert.ok(s.permissions.allow.includes('mcp(vp/video_write)'));
+  const w = JSON.parse(c.workspaceFiles!['.agents/mcp_config.json']);
+  assert.equal(w['harness-managed'], true); assert.deepEqual(w.mcpServers.vp.env, mcp.env);
+  assert.deepEqual(c.args.slice(-2), ['--model', 'gemini-4-carbon']);
 });
 test('a step prompt forbids shell, spending and picks.json', () => {
   const p = stepPrompt('shots', 'demo');

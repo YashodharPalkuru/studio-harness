@@ -3,10 +3,10 @@
  * harness run <step> <slug> --engine claude|codex|agy --channel <dir> [--model m] [--vp ...] [--dry]   one step on one engine
  * harness eval <set.json> [--json]                                                     does the scorer agree with the owner?
  * harness bench <suite.json> --channel <dir> [--vp ...]                                 the suite on every engine; exit 1 on a score drop
+ * harness bench <suite.json> accept <batch> --channel <dir>                             accept a batch's drop as the new baseline
  * harness scoreboard [suite] --channel <dir> [--json]                                   scores by suite, engine, model, platform version
  * harness trace <file.jsonl> [--json]                                                   what a run did
  * harness runs --channel <dir> [--json]                                                 every run: engine, step, result, time, tokens, cost
- * harness engines setup agy                                                             once per machine: register the harness with agy
  *
  * Owner commands (all take --channel <dir>; the store is HARNESS_STORE, default <channel>/.harness/store):
  * harness approvals [--all]              what agents asked for        harness approve <id> [--again] | deny <id> ["note"]
@@ -16,13 +16,12 @@
  * harness memory retire <id>             stop using a lesson          harness policy <vp args...>   what an agent may do with it
  * harness store init                     create the DynamoDB table (HARNESS_STORE=dynamo:<table>[@region])
  */
-import {spawnSync} from 'node:child_process';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
-import {engineCall, engineSetup, isEngine, ENGINES} from '../src/engines';
-import {gate, listScores, runBench, scoreboard, Suite} from '../src/bench';
+import {engineCall, isEngine, ENGINES} from '../src/engines';
+import {acceptBatch, gate, listScores, listVerdicts, runBench, saveVerdict, scoreboard, Suite} from '../src/bench';
 import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
 import {HARNESS_CLI, runStep} from '../src/runner';
 import {approve, denyApproval, listApprovals} from '../src/approvals';
@@ -72,10 +71,16 @@ if (cmd === 'serve') {
   const file = argv[1] ?? die('bench <suite.json>');
   const suite = Suite.parse(JSON.parse(readFileSync(file, 'utf8')));
   const store = await openStore(channel), ch = channelInfo(channel).id;
+  if (argv[2] === 'accept') { // harness bench <suite.json> accept <batch>
+    const v = await acceptBatch(store, ch, suite.name, argv[3] ?? die('bench <suite.json> accept <batch>'));
+    console.log(`batch ${argv[3]} accepted as the baseline (${v.accepted})`); process.exit(0);
+  }
   const batch = await runBench({store, channel, vp, suite, log: (m) => console.error(m)});
-  const g = gate(batch, await listScores(store, ch, suite.name), suite.dropLimit);
+  const g = gate(batch, await listScores(store, ch, suite.name), await listVerdicts(store, ch, suite.name), suite.dropLimit);
+  await saveVerdict(store, ch, {batch: batch[0].batch, suite: suite.name, at: new Date().toISOString(), accepted: g.filter((x) => x.pass).map((x) => x.engine), dropped: g.filter((x) => !x.pass).map((x) => x.engine), by: 'gate'});
   if (json) console.log(JSON.stringify({batch, gate: g}, null, 2));
   else for (const x of g) console.log(`${x.pass ? 'PASS' : 'DROP'}  ${x.engine}: ${x.now.toFixed(2)}${x.before !== undefined ? ` (before ${x.before.toFixed(2)})` : ' (first batch)'}`);
+  if (!g.every((x) => x.pass)) console.error(`a drop is not the new baseline; if it is intended: harness bench ${file} accept ${batch[0].batch}`);
   process.exit(g.every((x) => x.pass) ? 0 : 1);
 } else if (cmd === 'scoreboard') {
   const channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.'), json = bool('json'), suite = argv[1];
@@ -104,16 +109,6 @@ if (cmd === 'serve') {
     console.log(`${s.runs} run(s)${s.engine ? ` ${s.engine} ${s.step} ${s.slug}` : ''}${s.ok === undefined ? '' : s.ok ? ' ok' : ' FAILED'}, ${(s.runMs / 1000).toFixed(0)} s; ${s.calls} tool calls, ${s.failed} failed, ${(s.ms / 1000).toFixed(1)} s in tools`);
     console.log(`  tokens in ${s.tokens.input}, out ${s.tokens.output}, cached ${s.tokens.cached}; cost ${s.unpriced ? 'unpriced' : `$${s.usd.toFixed(4)}`}`);
     for (const [t, b] of Object.entries(s.byTool).sort((a, b) => b[1].calls - a[1].calls)) console.log(`  ${t.padEnd(16)} ${b.calls} calls, ${b.failed} failed, ${(b.ms / 1000).toFixed(1)} s`);
-  }
-} else if (cmd === 'engines') {
-  const engine = argv[2] ?? die('engines setup claude|codex|agy');
-  if (argv[1] !== 'setup' || !isEngine(engine)) die('engines setup claude|codex|agy');
-  const steps = engineSetup(engine as 'agy', fileURLToPath(new URL('./harness.mjs', import.meta.url)));
-  if (!steps.length) console.log(`${engine}: nothing to set up; each run passes the harness itself`);
-  for (const st of steps) {
-    console.log(`$ ${st.bin} ${st.args.join(' ')}`);
-    const r = spawnSync(st.bin, st.args, {stdio: 'inherit'});
-    if (r.status !== 0) process.exit(r.status ?? 1);
   }
 } else if (cmd === 'runs') {
   const json = bool('json'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.');

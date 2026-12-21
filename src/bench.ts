@@ -33,7 +33,7 @@ export const Suite = z.object({
 });
 export type Suite = z.infer<typeof Suite>;
 
-export type Score = {id: string; suite: string; step: string; engine: EngineId; model?: string; slug: string; at: string; ok: boolean;
+export type Score = {id: string; batch: string; suite: string; step: string; engine: EngineId; model?: string; slug: string; at: string; ok: boolean;
   score?: number; usd?: number; ms: number; tokens: number; run: string; platform?: string; note?: string};
 
 const pk = (channel: string) => `SCORE#${channel}`;
@@ -66,20 +66,28 @@ export type BenchOptions = {store: DocStore; channel: string; vp: string[]; suit
 
 export const runBench = async (o: BenchOptions): Promise<Score[]> => {
   const ch = channelInfo(o.channel), log = o.log ?? (() => undefined), out: Score[] = [];
-  const platform = platformVersion(o.vp), run = o.run ?? runStep;
+  const platform = platformVersion(o.vp), run = o.run ?? runStep, batch = newId();
+  // every topic's inputs must exist before anything runs: a typo must not become a scoreboard baseline
+  for (const t of o.suite.topics) {
+    const src = join(ch.videos, t.from ?? t.slug);
+    if (!existsSync(src)) throw new Error(`suite ${o.suite.name}: no video "${t.from ?? t.slug}" in ${ch.videos}`);
+    if (!existsSync(join(src, 'brief.md'))) throw new Error(`suite ${o.suite.name}: ${t.from ?? t.slug} has no brief.md`);
+  }
+  // the agents' jobs, approvals and lessons during a bench go to a store of the batch's own, never the owner's inboxes
+  const storeSpec = join(o.channel, '.harness', 'bench', batch, 'store');
   for (const t of o.suite.topics) for (const engine of o.suite.engines) {
     const slug = `bench-${o.suite.name}-${t.slug}-${engine}`, dir = join(ch.videos, slug), src = join(ch.videos, t.from ?? t.slug);
     rmSync(dir, {recursive: true, force: true}); mkdirSync(dir, {recursive: true});
     for (const f of o.suite.keep) if (existsSync(join(src, f))) cpSync(join(src, f), join(dir, f), {recursive: true});
     log(`${engine} ${o.suite.step} ${t.slug}…`);
-    const r = await run({engine, step: o.suite.step as StepId, slug, channel: o.channel, model: o.suite.models[engine], vp: o.vp.join(' ')});
+    const r = await run({engine, step: o.suite.step as StepId, slug, channel: o.channel, model: o.suite.models[engine], vp: o.vp.join(' '), storeSpec});
     let score: number | undefined, note: string | undefined;
     if (r.ok) {
       const sr = await runVp(o.suite.scorer.vp.map((a) => a.replaceAll('{slug}', slug)), {vp: o.vp, cwd: o.channel, agentRun: true, timeoutMs: 20 * 60_000});
       score = sr.code === 0 ? parseScore(sr.out, o.suite.scorer.pattern) : undefined;
       if (score === undefined) note = `scorer gave no score (exit ${sr.code}): ${sr.out.trim().slice(-300)}`;
     } else note = r.usage.error ?? `engine exit ${r.code}`;
-    const s: Score = {id: newId(), suite: o.suite.name, step: o.suite.step, engine, ...(r.model ? {model: r.model} : {}), slug: t.slug, at: new Date().toISOString(),
+    const s: Score = {id: newId(), batch, suite: o.suite.name, step: o.suite.step, engine, ...(r.model ? {model: r.model} : {}), slug: t.slug, at: new Date().toISOString(),
       ok: r.ok, ...(score !== undefined ? {score} : {}), ...(r.usd !== undefined ? {usd: r.usd} : {}), ms: r.ms, tokens: r.usage.input + r.usage.output, run: r.run,
       ...(platform ? {platform} : {}), ...(note ? {note} : {})};
     await o.store.put({pk: pk(ch.id), sk: `${o.suite.name}#${s.id}`, ...s}, {ifVersion: 0});
@@ -90,7 +98,7 @@ export const runBench = async (o: BenchOptions): Promise<Score[]> => {
 };
 
 export const listScores = async (s: DocStore, channel: string, suite?: string) =>
-  (await s.query(pk(channel), suite ? {skPrefix: `${suite}#`} : {})).map(of);
+  (await s.query(pk(channel), suite ? {skPrefix: `${suite}#`} : {})).filter((i) => i.kind !== 'verdict').map(of);
 
 export type Row = {suite: string; engine: string; model: string; platform: string; n: number; ok: number; mean?: number; min?: number; usd?: number; sec: number; last: string};
 
@@ -108,18 +116,34 @@ export const scoreboard = (scores: Score[]): Row[] => {
   }).sort((a, b) => (a.suite + a.engine + a.last < b.suite + b.engine + b.last ? -1 : 1));
 };
 
+/** A batch's verdict, kept so the next gate compares against the last ACCEPTED batch, never a regressed one. */
+export type BatchVerdict = {batch: string; suite: string; at: string; accepted: string[]; dropped: string[]; by: 'gate' | 'owner'};
+const verdictSk = (suite: string, batch: string) => `${suite}#~batch#${batch}`;
+
+export const saveVerdict = async (s: DocStore, channel: string, v: BatchVerdict) =>
+  s.put({pk: pk(channel), sk: verdictSk(v.suite, v.batch), kind: 'verdict', ...v});
+export const listVerdicts = async (s: DocStore, channel: string, suite: string): Promise<BatchVerdict[]> =>
+  (await s.query(pk(channel), {skPrefix: `${suite}#~batch#`})).map((i) => { const {pk: _p, sk: _s, _v, kind: _k, ...rest} = i; return rest as unknown as BatchVerdict; });
+
+/** The owner accepts a batch's drop on purpose (a model change that is worth it): it becomes the baseline. */
+export const acceptBatch = async (s: DocStore, channel: string, suite: string, batch: string) => {
+  const v = (await listVerdicts(s, channel, suite)).find((x) => x.batch === batch);
+  if (!v) throw new Error(`no batch ${batch} in suite ${suite}`);
+  return saveVerdict(s, channel, {...v, accepted: [...new Set([...v.accepted, ...v.dropped])], dropped: [], by: 'owner'});
+};
+
 /**
- * The regression gate: for each engine, this batch's mean against the previous batch of the same suite and engine.
+ * The regression gate: for each engine, this batch's mean against that engine's last accepted batch of the suite.
  * A failed run counts as 0, so an engine that stops working fails the gate too.
  */
-export const gate = (batch: Score[], history: Score[], dropLimit: number): {engine: string; now: number; before?: number; pass: boolean}[] => {
+export const gate = (batch: Score[], history: Score[], verdicts: BatchVerdict[], dropLimit: number): {engine: string; now: number; before?: number; pass: boolean}[] => {
   const mean = (xs: Score[]) => xs.reduce((a, x) => a + (x.ok ? x.score ?? 0 : 0), 0) / xs.length;
-  const ids = new Set(batch.map((b) => b.id));
+  const id = batch[0]?.batch;
   return [...new Set(batch.map((b) => b.engine))].map((engine) => {
     const now = mean(batch.filter((b) => b.engine === engine));
-    const prev = history.filter((h) => h.engine === engine && !ids.has(h.id) && h.suite === batch[0].suite).sort((a, b) => (a.at < b.at ? 1 : -1));
-    const lastAt = prev[0]?.at.slice(0, 13); // the previous batch: runs within the same hour as the newest older one
-    const before = prev.length ? mean(prev.filter((p) => p.at.slice(0, 13) === lastAt)) : undefined;
+    const base = verdicts.filter((v) => v.batch !== id && v.accepted.includes(engine)).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
+    const prev = base ? history.filter((h) => h.batch === base.batch && h.engine === engine) : [];
+    const before = prev.length ? mean(prev) : undefined;
     return {engine, now, ...(before !== undefined ? {before} : {}), pass: before === undefined || now >= before - dropLimit};
   });
 };

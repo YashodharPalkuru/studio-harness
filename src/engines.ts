@@ -4,14 +4,14 @@
  *
  * Verified flags: Claude Code --mcp-config/--strict-mcp-config/-p/--output-format stream-json (Agent SDK docs);
  * Codex exec -c key=value overrides and mcp_servers.<name>.command/args (Codex config docs).
- * Checked on the Mac (21 Dec): Claude 2.1.347 and Codex 0.177.4 connect and call the tools. Codex needs
- * --skip-git-repo-check outside a git repo. Antigravity 1.6.1 refuses mcpServers in --settings ("unknown setting"):
- * its MCP servers come only from `agy mcp add` (global, no per-run scope), so `harness engines setup` registers the
- * harness once and each run passes its channel, trace and run id in the environment. UNVERIFIED: that agy hands its
- * environment to the MCP server it starts.
+ * Checked on the Mac (21 Dec): Claude 2.1.347 and Codex 0.177.4 connect and call the tools; Codex needs
+ * --skip-git-repo-check outside a git repo. Antigravity 1.6.1 refuses mcpServers in --settings ("unknown setting")
+ * but reads <workspace>/.agents/mcp_config.json, calls the tools through its call_mcp_tool, and in headless mode
+ * denies each MCP tool unless --settings allows it as mcp(<server>/<tool>).
  */
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {TOOLS} from './tools';
 
 export type EngineId = 'claude' | 'codex' | 'agy';
 export const ENGINES: EngineId[] = ['claude', 'codex', 'agy'];
@@ -19,7 +19,9 @@ export const isEngine = (x: string): x is EngineId => (ENGINES as string[]).incl
 
 export type McpCommand = {command: string; args: string[]; env: Record<string, string>};
 /** env: extra environment for the engine process itself (agy hands it to the MCP server it starts). */
-export type EngineCall = {bin: string; args: string[]; files: Record<string, string>; env?: Record<string, string>};
+export type EngineCall = {bin: string; args: string[]; files: Record<string, string>; env?: Record<string, string>;
+  /** Files the engine reads from the channel folder itself, relative to it; the runner places and removes them. */
+  workspaceFiles?: Record<string, string>};
 
 const toml = (s: string) => JSON.stringify(s); // a TOML basic string is a JSON string for our characters
 
@@ -39,12 +41,9 @@ export const engineCall = (engine: EngineId, mcp: McpCommand, prompt: string, di
       '-c', `mcp_servers.vp.env=${env}`, ...(model ? ['-m', model] : []), prompt]};
   }
   const cfg = join(dir, 'settings.agy.json');
-  return {bin: 'agy', env: mcp.env, files: {[cfg]: JSON.stringify({permissions: {allow: ['mcp__vp']}}, null, 2)},
-    args: ['-p', prompt, '--settings', cfg, '--output-format', 'stream-json', ...(model ? ['-m', model] : [])]};
+  return {bin: 'agy', files: {[cfg]: JSON.stringify({permissions: {allow: TOOLS.map((t) => `mcp(vp/${t.name})`)}}, null, 2)},
+    workspaceFiles: {'.agents/mcp_config.json': JSON.stringify({'harness-managed': true, mcpServers: {vp: server}}, null, 2)},
+    args: ['-p', prompt, '--settings', cfg, '--output-format', 'stream-json', ...(model ? ['--model', model] : [])]};
 };
-
-/** One-time owner setup per machine for engines whose MCP servers can't be given per run (agy). */
-export const engineSetup = (engine: EngineId, harnessCli: string): {bin: string; args: string[]}[] =>
-  engine === 'agy' ? [{bin: 'agy', args: ['mcp', 'add', 'vp', process.execPath, harnessCli, 'serve']}] : [];
 
 export const writeFiles = (c: EngineCall) => { for (const [p, s] of Object.entries(c.files)) writeFileSync(p, s); };
