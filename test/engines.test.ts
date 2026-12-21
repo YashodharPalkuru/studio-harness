@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {engineCall} from '../src/engines';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {attachSpec, engineCall} from '../src/engines';
 import {stepPrompt} from '../src/steps';
 
 const mcp = {command: '/usr/bin/node', args: ['/h/cli/harness.ts', 'serve'], env: {HARNESS_CHANNEL: '/ch "x"'}};
@@ -44,4 +46,27 @@ test('step prompts: Facts/Story/Shots follow the platform skill; the studio (own
   assert.match(stepPrompt('shots', 'x', 'owner'), /shots-drafts\.json/);
   assert.doesNotMatch(stepPrompt('shots', 'x', 'owner'), /run video_check/, 'owner mode never checks (and so never writes) shots.json');
   assert.throws(() => stepPrompt('topic-to-shots', 'x', 'owner'), /makes every pick itself/);
+});
+
+test('attach: only the pieces that add the harness tools to a lead the studio starts', () => {
+  const mcp = {command: '/n', args: ['/h/cli/harness.mjs', 'serve'], env: {HARNESS_CHANNEL: '/c', HARNESS_RUN: 'lead-tea'}};
+  const c = attachSpec('claude', mcp);
+  assert.equal(c.args[0], '--mcp-config');
+  assert.deepEqual(JSON.parse(c.args[1]).mcpServers.vp.env.HARNESS_RUN, 'lead-tea');
+  assert.deepEqual(c.allowedTools, ['mcp__vp']);
+  assert.ok(!c.args.includes('--strict-mcp-config') && !c.args.includes('--tools'), 'the lead keeps its own tools');
+  const x = attachSpec('codex', mcp);
+  assert.ok(x.args.includes('mcp_servers.vp.command="/n"'));
+  assert.ok(!x.args.includes('-s'), 'the lead keeps its own sandbox');
+  const a = attachSpec('agy', mcp);
+  assert.ok(a.allow.includes('mcp(vp/video_status)'));
+  assert.equal(JSON.parse(a.workspaceFiles['.agents/mcp_config.json']).mcpServers.vp.command, '/n');
+});
+
+test('harness attach prints one trace per video for the lead', () => {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../cli/harness.mjs', import.meta.url)), 'attach', '--engine', 'codex', '--slug', 'tea', '--channel', '/tmp/ch'], {encoding: 'utf8'});
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.ok(j.args.some((a: string) => a.includes('HARNESS_TRACE = "/tmp/ch/.harness/runs/lead-tea/trace.jsonl"')), j.args.join(' '));
+  assert.notEqual(spawnSync(process.execPath, [fileURLToPath(new URL('../cli/harness.mjs', import.meta.url)), 'attach', '--engine', 'codex', '--slug', '../x', '--channel', '/tmp/ch']).status, 0);
 });

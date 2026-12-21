@@ -25,6 +25,25 @@ export type EngineCall = {bin: string; args: string[]; files: Record<string, str
 
 const toml = (s: string) => JSON.stringify(s); // a TOML basic string is a JSON string for our characters
 
+/**
+ * The harness tools added to an engine run someone else starts (the studio's video lead): only the pieces that tell
+ * the engine about the server. The caller keeps its own flags and tools and merges these: args go before the prompt
+ * (and before Codex's `resume`); allowedTools join Claude's --allowedTools; allow joins agy's --settings
+ * permissions.allow; workspaceFiles go in the channel folder (agy reads its MCP servers only from there).
+ */
+export type Attach = {args: string[]; allowedTools: string[]; allow: string[]; workspaceFiles: Record<string, string>};
+export const attachSpec = (engine: EngineId, mcp: McpCommand): Attach => {
+  const server = {command: mcp.command, args: mcp.args, env: mcp.env};
+  if (engine === 'claude') return {args: ['--mcp-config', JSON.stringify({mcpServers: {vp: server}})], allowedTools: ['mcp__vp'], allow: [], workspaceFiles: {}};
+  if (engine === 'codex') {
+    const env = `{${Object.entries(mcp.env).map(([k, v]) => `${k} = ${toml(v)}`).join(', ')}}`;
+    return {args: ['-c', `mcp_servers.vp.command=${toml(mcp.command)}`, '-c', `mcp_servers.vp.args=[${mcp.args.map(toml).join(', ')}]`, '-c', `mcp_servers.vp.env=${env}`],
+      allowedTools: [], allow: [], workspaceFiles: {}};
+  }
+  return {args: [], allowedTools: [], allow: TOOLS.map((t) => `mcp(vp/${t.name})`),
+    workspaceFiles: {'.agents/mcp_config.json': JSON.stringify({'harness-managed': true, mcpServers: {vp: server}}, null, 2)}};
+};
+
 /** The engine's command line for one prompt, with the harness server as its only MCP server. dir = where config files go. */
 export const engineCall = (engine: EngineId, mcp: McpCommand, prompt: string, dir: string, model?: string): EngineCall => {
   const server = {command: mcp.command, args: mcp.args, env: mcp.env};

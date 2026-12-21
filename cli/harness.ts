@@ -1,5 +1,6 @@
 /**
  * harness serve --channel <dir> [--vp "<vp command>"] [--trace <file>] [--run <id>]   the MCP server on stdio
+ * harness attach --engine claude|codex|agy --slug <video> --channel <dir> [--vp ...]          JSON: the flags that add the harness tools to a lead the studio starts
  * harness run <step> <slug> --engine claude|codex|agy --channel <dir> [--model m] [--picks owner|agent] [--vp ...] [--dry]   one step on one engine
  * harness eval <set.json> [--json]                                                     does the scorer agree with the owner?
  * harness bench <suite.json> --channel <dir> [--vp ...]                                 the suite on every engine; exit 1 on a score drop
@@ -21,10 +22,10 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
-import {engineCall, isEngine, ENGINES} from '../src/engines';
+import {attachSpec, engineCall, isEngine, ENGINES, type EngineId} from '../src/engines';
 import {acceptBatch, gate, listScores, listVerdicts, runBench, saveVerdict, scoreboard, Suite} from '../src/bench';
 import {DEFAULT_THRESHOLDS, evaluate, type EvalItem} from '../src/eval';
-import {HARNESS_CLI, runStep} from '../src/runner';
+import {HARNESS_CLI, runStep, serveCommand} from '../src/runner';
 import {approve, denyApproval, listApprovals} from '../src/approvals';
 import {channelInfo} from '../src/channel';
 import {cancelJob, enqueue, getJob, listJobs, work} from '../src/jobs';
@@ -115,6 +116,15 @@ if (cmd === 'serve') {
     console.log(s.unmeasured ? '  tokens and cost not recorded (run made before usage was traced)' : `  tokens in ${s.tokens.input}, out ${s.tokens.output}, cached ${s.tokens.cached}; cost ${s.unpriced ? 'unpriced' : `$${s.usd.toFixed(4)}`}`);
     for (const [t, b] of Object.entries(s.byTool).sort((a, b) => b[1].calls - a[1].calls)) console.log(`  ${t.padEnd(16)} ${b.calls} calls, ${b.failed} failed, ${(b.ms / 1000).toFixed(1)} s`);
   }
+} else if (cmd === 'attach') {
+  // The harness tools for a video lead the studio starts itself: one trace per video, kept across its messages.
+  const engine = flag('engine') ?? die('--engine claude|codex|agy'), slug = flag('slug') ?? die('--slug <video>');
+  if (!isEngine(engine)) die(`--engine: one of ${ENGINES.join(', ')}`);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) die('--slug: a video slug');
+  const channel = resolve(flag('channel') ?? die('--channel <dir>')), run = `lead-${slug}`;
+  const vp = flag('vp') ? vpArgv(flag('vp')).join(' ') : undefined;
+  const mcp = serveCommand({engine: engine as EngineId, channel, vp, traceFile: join(channel, '.harness', 'runs', run, 'trace.jsonl'), run});
+  console.log(JSON.stringify(attachSpec(engine as EngineId, mcp)));
 } else if (cmd === 'runs') {
   const json = bool('json'), channel = resolve(flag('channel') ?? process.env.HARNESS_CHANNEL ?? '.');
   const dir = join(channel, '.harness', 'runs');
