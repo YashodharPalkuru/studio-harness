@@ -134,3 +134,20 @@ test('summarize: a run recorded before usage existed is unmeasured, not zero', (
   const s = summarize([{t: 'run-start', engine: 'claude', step: 'smoke', slug: 'd'}, {t: 'run-end', ok: true, ms: 10}] as never);
   assert.equal(s.unmeasured, 1);
 });
+
+test('runStep: engines never see API keys or cloud billing switches unless that company is opted in', async () => {
+  const dir = chan(), {writeFileSync} = await import('node:fs');
+  const probe = join(dir, 'keys.mjs');
+  writeFileSync(probe, `console.log(JSON.stringify({type: 'result', is_error: !!(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK || process.env.OPENAI_API_KEY), result: 'x', total_cost_usd: 0, usage: {}}));`);
+  const prev = {...process.env};
+  Object.assign(process.env, {ANTHROPIC_API_KEY: 'k1', CLAUDE_CODE_USE_BEDROCK: '1', OPENAI_API_KEY: 'k2'});
+  const go = (env?: Record<string, string>) => runStep({engine: 'claude', step: 'smoke', slug: 'demo', channel: dir, env, binOverride: [process.execPath, probe]});
+  try {
+    assert.equal((await go()).ok, true, 'all stripped');
+    assert.equal((await go({ANTHROPIC_API_KEY: 'from-a-suite'})).ok, true, 'a key passed in by a caller is stripped too');
+    process.env.STUDIO_CLAUDE_API_KEY = '1';
+    assert.equal((await go()).ok, false, 'Claude\'s key kept when the owner chose API key for Claude');
+    const {engineEnv} = await import('../src/runner');
+    assert.equal(engineEnv({STUDIO_CLAUDE_API_KEY: '1', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o'}).OPENAI_API_KEY, undefined, 'other companies stay on their plan');
+  } finally { for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'OPENAI_API_KEY', 'STUDIO_CLAUDE_API_KEY']) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+});

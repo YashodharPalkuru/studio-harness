@@ -108,13 +108,30 @@ const holdWorkspaceFiles = async (channel: string, files: Record<string, string>
   };
 };
 
+/**
+ * Variables that make an engine bill an API key or a cloud account instead of the owner's signed-in plan (Claude Code
+ * prefers ANTHROPIC_API_KEY over the claude.ai login in -p mode; Bedrock/Vertex switches route to AWS/Google billing).
+ * Removed from every engine run, per company, unless the studio's own opt-in for that company is set: the same
+ * STUDIO_*_API_KEY=1 flags video-platform uses (Setup's "Plan or API key").
+ */
+export const PAID_ROUTES: {flag: string; vars: string[]}[] = [
+  {flag: 'STUDIO_CLAUDE_API_KEY', vars: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']},
+  {flag: 'STUDIO_CODEX_API_KEY', vars: ['OPENAI_API_KEY', 'CODEX_API_KEY']},
+  {flag: 'STUDIO_AGY_API_KEY', vars: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI']},
+];
+export const engineEnv = <T extends Record<string, string | undefined>>(env: T): T => {
+  const out = {...env} as Record<string, string | undefined>;
+  for (const r of PAID_ROUTES) if (env[r.flag] !== '1') for (const k of r.vars) delete out[k];
+  return out as T;
+};
+
 export const runStep = async (o: StepOptions): Promise<StepRun> => {
   const run = newRunId(), dir = join(o.runsDir ?? join(o.channel, '.harness', 'runs'), run);
   mkdirSync(dir, {recursive: true});
   const traceFile = join(dir, 'trace.jsonl'), trace = new Trace(traceFile, run);
   const store = o.storeSpec ? absoluteStoreSpec(o.storeSpec) : absoluteStoreSpec();
   const mcp = {command: process.execPath, args: [HARNESS_CLI, 'serve'],
-    env: {...o.env, HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
+    env: {...engineEnv(o.env ?? {}), HARNESS_CHANNEL: o.channel, HARNESS_TRACE: traceFile, HARNESS_RUN: run, HARNESS_ENGINE: o.engine, ...(o.vp ? {HARNESS_VP: o.vp} : {}), ...(store ? {HARNESS_STORE: store} : {})}};
   const call = engineCall(o.engine, mcp, stepPrompt(o.step, o.slug), dir, o.model);
   writeFiles(call);
   // agy reads MCP servers only from <workspace>/.agents/mcp_config.json: one agy run per channel at a time holds it
@@ -122,7 +139,7 @@ export const runStep = async (o: StepOptions): Promise<StepRun> => {
   trace.write({t: 'run-start', engine: o.engine, step: o.step, slug: o.slug});
   const t0 = Date.now();
   const [bin, ...pre] = o.binOverride ?? [call.bin];
-  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: {...process.env, ...o.env, ...call.env, VP_AGENT_RUN: '1'}});
+  const child = spawn(bin, [...pre, ...call.args], {cwd: o.channel, stdio: ['ignore', 'pipe', 'inherit'], env: engineEnv({...process.env, ...o.env, ...call.env, VP_AGENT_RUN: '1'})});
   const parser = new UsageParser(o.engine);
   child.stdout.on('data', (b: Buffer) => { const s = b.toString(); o.onOut?.(s); parser.write(s); });
   let timedOut = false, kill: NodeJS.Timeout | undefined;
