@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {realpathSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {cpSync, mkdtempSync, readFileSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -40,7 +41,7 @@ test('a vp tool runs vp in the channel folder as an agent run', async () => {
   const out = JSON.parse(r.text);
   assert.deepEqual(out.args, ['explainer', 'status', 'demo']);
   assert.equal(out.agentRun, '1');
-  assert.equal(out.cwd, dir);
+  assert.equal(realpathSync(out.cwd), realpathSync(dir), 'macOS: /var is /private/var');
 });
 
 test('optional flags map to vp flags', async () => {
