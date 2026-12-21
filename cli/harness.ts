@@ -77,6 +77,7 @@ if (cmd === 'serve') {
     const v = await acceptBatch(store, ch, suite.name, argv[3] ?? die('bench <suite.json> accept <batch>'));
     console.log(`batch ${argv[3]} accepted as the baseline (${v.accepted})`); process.exit(0);
   }
+  if (suite.topics.length < 3) console.error(`note: ${suite.topics.length} topic(s): one bad run (a failed web search, say) can look like a drop; use 3 or more topics before trusting the gate`);
   const batch = await runBench({store, channel, vp, suite, log: (m) => console.error(m)});
   const g = gate(batch, await listScores(store, ch, suite.name), await listVerdicts(store, ch, suite.name), suite.dropLimit);
   await saveVerdict(store, ch, {batch: batch[0].batch, suite: suite.name, at: new Date().toISOString(), accepted: g.filter((x) => x.pass).map((x) => x.engine), dropped: g.filter((x) => !x.pass).map((x) => x.engine), by: 'gate'});

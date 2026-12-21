@@ -134,13 +134,24 @@ const custom = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Pro
   return no(`unknown tool ${t.name}`);
 };
 
+/**
+ * What a failed call's output says went wrong, safe for the trace: only lines that read as errors (never the body of
+ * a file the command printed), at most two, short, with anything shaped like a key or token blanked.
+ */
+export const errorLines = (text: string) =>
+  text.split('\n').filter((l) => /error|fail|refus|denied|not found|no such|cannot|can't|invalid|timed out|exit \d/i.test(l)).slice(-2)
+    .map((l) => l.trim().slice(0, 200).replace(/\b(sk-|ghp_|gho_|github_pat_|AKIA|xox[bp]-|AIza)[\w-]+/g, '[redacted]').replace(/((?:key|token|secret|password)\w*\s*[=:]\s*)\S+/gi, '$1[redacted]'))
+    .join(' | ') || 'failed (no error line in the output)';
+
 export const callTool = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Promise<Result> => {
   const t0 = Date.now();
   let r: Result, error: string | undefined;
   try { r = t.vp ? await runVp(o, t.vp(a)) : t.custom ? await custom(o, t, a) : await fileTool(o, t, a); }
   catch (e) { error = (e as Error).message; r = {text: error, code: null}; }
   o.trace?.write({t: 'tool', tool: t.name, args: a.text !== undefined ? {...a, text: `<${String(a.text).length} chars>`} : a,
-    ok: r.code === 0, code: r.code, ms: Date.now() - t0, outBytes: Buffer.byteLength(r.text), ...(error ? {error} : {})});
+    ok: r.code === 0, code: r.code, ms: Date.now() - t0, outBytes: Buffer.byteLength(r.text),
+    // a failed call keeps the end of its message (what went wrong); a successful one keeps only its size
+    ...(error ? {error} : r.code !== 0 ? {error: errorLines(r.text)} : {})});
   return r;
 };
 
