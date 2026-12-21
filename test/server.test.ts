@@ -144,3 +144,11 @@ test('trace summary adds tokens and cost from run-end', () => {
   ] as never);
   assert.equal(s.engine, 'codex'); assert.equal(s.tokens.input, 10); assert.equal(s.unpriced, 1); assert.equal(s.ok, true);
 });
+
+test('trace: a failed call keeps only its error lines, with secrets blanked', async () => {
+  const {errorLines} = await import('../src/server');
+  const out = '# Brief\nThe hook is about jets.\napi_key = sk-abc123def\nError: voice provider refused, token=ghp_zzzz1234\n';
+  const e = errorLines(out);
+  assert.doesNotMatch(e, /hook is about jets/); assert.doesNotMatch(e, /ghp_zzzz/); assert.match(e, /refused/);
+  assert.equal(errorLines('just a body'), 'failed (no error line in the output)');
+});
