@@ -1,0 +1,20 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: The CLI starts and every step builds a command line
+        run: |
+          node cli/harness.mjs help
+          for e in claude codex agy; do node cli/harness.mjs run smoke demo --engine $e --channel test/fixtures/channel --dry > /dev/null; done
