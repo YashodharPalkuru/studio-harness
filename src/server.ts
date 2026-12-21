@@ -6,7 +6,7 @@ import {existsSync, readdirSync, readFileSync, statSync, writeFileSync} from 'no
 import {join, relative, resolve} from 'node:path';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {channelInfo} from './channel';
-import {requestApproval} from './approvals';
+import {quoteWith, requestApproval} from './approvals';
 import {enqueue, getJob, listJobs} from './jobs';
 import {addLesson, formatLessons, recall} from './memory';
 import {agentMay, classify} from './policy';
@@ -102,8 +102,8 @@ const custom = async (o: ServerOptions, t: ToolDef, a: Record<string, any>): Pro
     return ok(js.map((j) => `${j.id} ${j.status.padEnd(9)} vp ${j.argv.join(' ')}${j.code !== undefined ? ` (exit ${j.code})` : ''}`).join('\n') || 'no jobs');
   }
   if (t.custom === 'request_approval') {
-    const ap = await requestApproval(s, ch, {kind: 'vp', argv: a.argv, reason: a.reason, run: o.run, engine: o.engine});
-    return ok(`Filed for the owner as approval ${ap.id} (${ap.risk}). Stop here and tell the owner what is waiting and why.`);
+    const ap = await requestApproval(s, ch, {kind: 'vp', argv: a.argv, reason: a.reason, run: o.run, engine: o.engine}, {quote: quoteWith(o.vp, o.channel)});
+    return ok(`Filed for the owner as approval ${ap.id} (${ap.risk}).${ap.quote ? `\nThe command's own estimate:\n${ap.quote}` : ''}\nStop here and tell the owner what is waiting and why.`);
   }
   if (t.custom === 'memory_recall') {
     const ls = await recall(s, ch, {query: a.query, tags: a.tags});

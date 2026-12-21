@@ -136,3 +136,11 @@ test('a shared store needs a channel handle; a folder store path is made absolut
   assert.equal(absoluteStoreSpec('state'), join(process.cwd(), 'state'));
   assert.equal(absoluteStoreSpec('dynamo:t@x'), 'dynamo:t@x');
 });
+
+test('trace summary adds tokens and cost from run-end', () => {
+  const s = summarize([
+    {t: 'run-start', at: '', run: 'r', engine: 'codex', step: 'shots', slug: 'x'},
+    {t: 'run-end', at: '', run: 'r', ok: true, ms: 1000, usage: {input: 10, output: 5, cached: 2, turns: 1}},
+  ] as never);
+  assert.equal(s.engine, 'codex'); assert.equal(s.tokens.input, 10); assert.equal(s.unpriced, 1); assert.equal(s.ok, true);
+});

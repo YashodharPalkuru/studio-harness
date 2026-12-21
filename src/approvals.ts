@@ -10,12 +10,27 @@ import {runVp, type VpResult} from './vprun';
 export type ApprovalKind = 'vp' | 'lesson';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'done' | 'failed';
 export type Approval = {id: string; kind: ApprovalKind; status: ApprovalStatus; at: string; reason: string; risk: Risk | 'memory';
-  argv?: string[]; lessonId?: string; run?: string; engine?: string; decidedAt?: string; note?: string; result?: {code: number | null; tail: string; ms: number}};
+  argv?: string[]; lessonId?: string; run?: string; engine?: string; decidedAt?: string; note?: string;
+  /** What the command says it will cost, from a dry run without --confirm, captured when the request is filed. */
+  quote?: string; result?: {code: number | null; tail: string; ms: number}};
 
 const pk = (channel: string) => `APPROVAL#${channel}`;
 const of = (i: Item): Approval => { const {pk: _p, sk: _s, _v, ...rest} = i; return rest as unknown as Approval; };
 
-export const requestApproval = async (s: DocStore, channel: string, a: {kind: ApprovalKind; reason: string; argv?: string[]; lessonId?: string; run?: string; engine?: string}): Promise<Approval> => {
+/**
+ * The command without --confirm: vp's contract is that spending happens only with --confirm, so this prints the
+ * estimate and spends nothing. It runs outside the agent guard because the guard also refuses --final.
+ */
+export const dryRunArgv = (argv: string[]) => (argv.some((x) => x === '--confirm' || x.startsWith('--confirm=')) ? argv.filter((x) => x !== '--confirm' && !x.startsWith('--confirm=')) : undefined);
+export const quoteWith = (vp: string[], cwd: string) => async (argv: string[]): Promise<string | undefined> => {
+  const dry = dryRunArgv(argv);
+  if (!dry) return undefined;
+  const r = await runVp(dry, {vp, cwd, agentRun: false, timeoutMs: 120_000}).catch(() => undefined);
+  return r ? r.out.trim().slice(-1500) : undefined;
+};
+
+export const requestApproval = async (s: DocStore, channel: string, a: {kind: ApprovalKind; reason: string; argv?: string[]; lessonId?: string; run?: string; engine?: string},
+  o: {quote?: (argv: string[]) => Promise<string | undefined>} = {}): Promise<Approval> => {
   if (a.kind === 'vp' && !a.argv?.length) throw new Error('a vp approval needs the command');
   const risk = a.kind === 'vp' ? classify(a.argv!).risk : 'memory';
   if (a.kind === 'vp' && risk === 'owner') throw new Error(`vp ${a.argv![0]} is the owner's own setup: ask the owner in words instead`);
@@ -23,7 +38,8 @@ export const requestApproval = async (s: DocStore, channel: string, a: {kind: Ap
   const same = (await listApprovals(s, channel, 'pending')).find((x) => x.kind === a.kind &&
     (a.kind === 'vp' ? JSON.stringify(x.argv) === JSON.stringify(a.argv) : x.lessonId === a.lessonId));
   if (same) return same;
-  const ap: Approval = {id: newId(), kind: a.kind, status: 'pending', at: new Date().toISOString(), reason: a.reason, risk,
+  const quote = a.kind === 'vp' && risk === 'paid' && o.quote ? await o.quote(a.argv!).catch(() => undefined) : undefined;
+  const ap: Approval = {id: newId(), kind: a.kind, status: 'pending', at: new Date().toISOString(), reason: a.reason, risk, ...(quote ? {quote} : {}),
     ...(a.argv ? {argv: a.argv} : {}), ...(a.lessonId ? {lessonId: a.lessonId} : {}), ...(a.run ? {run: a.run} : {}), ...(a.engine ? {engine: a.engine} : {})};
   await s.put({pk: pk(channel), sk: ap.id, ...ap}, {ifVersion: 0});
   return ap;

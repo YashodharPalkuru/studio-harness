@@ -133,3 +133,14 @@ test('review fixes: a failed approval can be retried on purpose or closed; a hun
     assert.equal(j?.status, 'failed'); assert.ok((j?.ms ?? 9999) < 3000);
   } finally { delete process.env.FAKE_VP_SLEEP; }
 });
+
+test('paid approvals carry the command\'s own estimate from a dry run without --confirm', async () => {
+  const {quoteWith, dryRunArgv} = await import('../src/approvals');
+  assert.deepEqual(dryRunArgv(['voice', 'x', '--final', '--confirm']), ['voice', 'x', '--final']);
+  assert.equal(dryRunArgv(['publish', 'x', '--upload']), undefined, 'no --confirm, no dry run');
+  const s = new MemoryDocStore(), dir = chan();
+  const a = await requestApproval(s, 'c', {kind: 'vp', argv: ['voice', 'demo', '--final', '--confirm'], reason: 'final voice'}, {quote: quoteWith(VP, dir)});
+  assert.deepEqual(JSON.parse(a.quote!).args, ['voice', 'demo', '--final']);
+  const b = await requestApproval(s, 'c', {kind: 'vp', argv: ['publish', 'demo', '--upload'], reason: 'upload'}, {quote: quoteWith(VP, dir)});
+  assert.equal(b.quote, undefined);
+});
